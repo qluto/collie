@@ -7,6 +7,15 @@ heading shape.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-28
+
+### Fixed
+- 0.5.0 and 0.6.0 were cut without the two fixes released as 0.4.1 (`collie
+  gc` / `d` finding a checkout whose task no longer records it, and `e` editing
+  a queued task's prompt alone). 0.6.1 is 0.6.0 with 0.4.1 merged in. Coming
+  from 0.4.1, update straight to 0.6.1 — `collie update` does this, since it
+  always picks the newest tag — and read the 0.5.0 and 0.6.0 notes below.
+
 ## [0.6.0] - 2026-11-28
 
 ### Fixed
