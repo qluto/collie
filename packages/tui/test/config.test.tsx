@@ -28,7 +28,7 @@ beforeEach(() => {
 describe("ConfigView", () => {
   test("every gate the dispatcher consults has a labelled section", () => {
     const frame = frameOf(100, 30);
-    for (const label of ["🕐 schedule", "🧍 presence", "🚦 dispatch", "📊 quota", "🌱 defaults", "🐕 herdr", "🆙 update", "📁 repos"]) {
+    for (const label of ["🕐 schedule", "🧍 presence", "🚦 dispatch", "📊 quota", "🌱 defaults", "🤖 agents", "🐕 herdr", "🆙 update", "📁 repos"]) {
       expect(frame).toContain(label);
     }
     // the two gates that used to be invisible in the TUI
@@ -48,17 +48,39 @@ describe("ConfigView", () => {
   });
 
   test("values line up in one column, sections are separated when there is room", () => {
-    // 32 rows: 10 sections need 17 lines + 9 separators + 5 fixed rows
-    const lines = bare(frameOf(100, 32));
+    // 37 rows: 11 sections need 22 lines + 10 separators + 5 fixed rows
+    const lines = bare(frameOf(100, 37));
     const starts: Array<[string, string]> = [
       ["🕐 schedule", "00:00"], ["🧍 presence", "off"], ["🚦 dispatch", "wip"],
-      ["📊 quota", "session cap"], ["🌱 defaults", "permission"],
+      ["📊 quota", "session cap"], ["🌱 defaults", "agent claude"], ["🤖 agents", "offered: claude codex agy pi hermes"],
     ];
     for (const [label, value] of starts) {
       // the value begins at the same cell for every section
       expect(lines.some((l) => l.includes(padToWidth(label, 12) + value))).toBe(true);
     }
     expect(lines.filter((l) => l.trim() === "").length).toBeGreaterThan(2);
+  });
+
+  test("non-claude agents show their model, extra args and agy's host count", () => {
+    fs.writeFileSync(
+      path.join(process.env.COLLIE_HOME!, "config.toml"),
+      `[defaults]\nagent = "codex"\n[agents.codex]\nmodel = "gpt-5.5"\nargs = ["--search"]\n[agents.agy]\nallow_hosts = ["github.com"]\n`,
+    );
+    const frame = frameOf(120, 40);
+    expect(frame).toContain("agent codex");
+    expect(frame).toContain("codex: model gpt-5.5 · 1 extra arg");
+    expect(frame).toContain("agy: model default · no extra args · 1 host reachable");
+  });
+
+  test("agent_choices is shown, with a note when the default agent is not among them", () => {
+    fs.writeFileSync(
+      path.join(process.env.COLLIE_HOME!, "config.toml"),
+      `[defaults]\nagent = "claude"\nagent_choices = ["pi", "hermes"]\n[agents.hermes]\nmodel = "a/b"\n`,
+    );
+    const frame = frameOf(160, 44);
+    expect(frame).toContain("offered: pi hermes · claude (the default) is not offered, so the form starts on pi");
+    expect(frame).toContain("pi: model default · no extra args");
+    expect(frame).toContain("hermes: model a/b · no extra args");
   });
 
   test("a short pane drops the blank lines first, then says what fell off", () => {

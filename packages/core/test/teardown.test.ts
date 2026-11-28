@@ -12,6 +12,7 @@ const task = (over: Partial<Task>): Task => ({
   repo: "/tmp/repo",
   priority: 100,
   size: "M",
+  agent: "claude",
   worktree: false,
   permissionMode: "acceptEdits",
   claudeArgs: [],

@@ -11,6 +11,13 @@ export type TaskSize = "S" | "M" | "L";
 export type ScheduleMode = "full" | "conservative" | "paused";
 
 /**
+ * Which coding agent CLI runs a task — each one a herdr `agent.start` kind.
+ * The list itself is AGENT_KINDS (config.ts); per-kind launch, dialog and
+ * limit knowledge lives in agents.ts.
+ */
+export type AgentKind = "claude" | "codex" | "agy" | "pi" | "hermes";
+
+/**
  * Mirrors `claude --permission-mode` (2.1.226 choices). `auto` is claude's own
  * default: a classifier runs the tool calls it judges low-risk and blocks the
  * rest — the right fit for unattended dispatch. `default` is not in the CLI's
@@ -85,15 +92,19 @@ export interface Task {
   repo: string;
   priority: number;
   size: TaskSize;
+  /** Which agent CLI runs it. Files written before the field existed are claude's. */
+  agent: AgentKind;
   /**
-   * Which claude model runs this task, passed verbatim as `--model`. Free-form
-   * on purpose: claude takes aliases and full ids, and that set churns.
-   * undefined = claude's own default, i.e. no flag at all.
+   * Which model the task's agent runs, passed verbatim as that agent's model
+   * flag. Free-form on purpose: every agent takes aliases and full ids, and
+   * that set churns. undefined = the agent's own default, i.e. no flag at all.
    */
   model?: string;
   worktree: boolean;
   branch?: string;
+  /** claude only (`--permission-mode`); other agents ignore it */
   permissionMode: PermissionMode;
+  /** claude only: extra native flags, appended last */
   claudeArgs: string[];
   createdAt: string;
   updatedAt: string;
@@ -121,6 +132,8 @@ export interface NewTaskInput {
   prompt: string;
   priority?: number;
   size?: TaskSize;
+  /** default = config's defaults.agent */
+  agent?: AgentKind;
   model?: string;
   worktree?: boolean;
   permissionMode?: PermissionMode;
@@ -152,6 +165,15 @@ export interface WorktreeSettings {
   /** /bin/sh snippet run inside the fresh checkout before the agent starts */
   postCreate: string;
   postCreateTimeoutSec: number;
+}
+
+export interface AgentSettings {
+  /** "" = the agent's own default (no model flag) */
+  model: string;
+  /** what the new-task form offers after "(default)" */
+  modelChoices: string[];
+  /** extra native flags, appended last so they can override collie's */
+  args: string[];
 }
 
 export interface Config {
@@ -224,13 +246,34 @@ export interface Config {
     roots: string[];
   };
   defaults: {
+    /** agent a task gets when its creator names none */
+    agent: AgentKind;
+    /**
+     * Which agents the new-task form offers, in that order. Only the form:
+     * `task add --agent` takes any supported kind.
+     */
+    agentChoices: AgentKind[];
+    /** claude's: `--permission-mode` */
     permissionMode: PermissionMode;
-    /** "" = claude's own default (no --model flag) */
+    /** claude's default model; "" = claude's own default (no --model flag) */
     model: string;
-    /** what the new-task form offers after "(default)" */
+    /** what the new-task form offers after "(default)" for a claude task */
     modelChoices: string[];
     worktree: boolean;
     worktreeRoot: string;
+  };
+  /**
+   * Per-agent settings for the non-claude agents. claude's live in `defaults`
+   * (and the task's own permissionMode/claudeArgs) because they predate this.
+   */
+  agents: {
+    codex: AgentSettings;
+    pi: AgentSettings;
+    hermes: AgentSettings;
+    agy: AgentSettings & {
+      /** hosts agy's sandbox may reach (one `read_url(<host>)` grant each) */
+      allowHosts: string[];
+    };
   };
   done: {
     /** tear the task's pane/worktree down as part of `collie done` */
@@ -300,7 +343,14 @@ export interface JournalEvent {
 }
 
 export interface QuotaState {
+  /** Anthropic (claude) hard stop from a scraped limit hit. */
   blockedUntil?: string;
+  /**
+   * The same hard stop for the other agents' providers, per kind. Kept apart
+   * because an OpenAI limit says nothing about Anthropic's quota and vice
+   * versa: one provider running dry must not stop the others' night.
+   */
+  agentBlockedUntil?: Partial<Record<Exclude<AgentKind, "claude">, string>>;
   lastLimitKind?: "session" | "weekly" | "opus";
   learnedBlockCeiling?: number;
 }

@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { HerdrClient, loadConfig, taskLabel, type Task } from "@collie/core";
+import { HerdrClient, loadConfig, resumeCommand, taskLabel, type Task } from "@collie/core";
 
 interface CreatedWorkspace {
   root_pane?: { pane_id?: string };
@@ -11,16 +11,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /**
  * Reopen the conversation a finished task ran, in a workspace of its own.
  *
- * `claude --resume <id>` resolves a session id from ANY directory (live-probed:
- * resuming from an unrelated cwd loads the conversation and appends to the
- * original transcript), so this keeps working after the checkout is gone — the
- * jsonl lives under ~/.claude and outlives both the pane and the worktree. The
+ * The command is the task's agent's own (core's resumeCommand: `claude
+ * --resume`, `codex resume`, `agy --conversation`). `claude --resume <id>`
+ * resolves a session id from ANY directory (live-probed: resuming from an
+ * unrelated cwd loads the conversation and appends to the original
+ * transcript), so this keeps working after the checkout is gone — the jsonl
+ * lives under ~/.claude and outlives both the pane and the worktree. The
  * worktree is still preferred while it exists: the files are then as the agent
- * left them.
+ * left them. A human is at the keyboard here, so the resume runs plain — none
+ * of the unattended launch flags (update-check suppression and the like).
  */
 export async function openSession(task: Task): Promise<string> {
-  const sessionId = task.run?.sessionId;
-  if (!sessionId) throw new Error(`${task.id} recorded no session`);
+  const command = resumeCommand(task);
+  if (!command) throw new Error(`${task.id} recorded no session`);
   const wt = task.run?.worktreePath;
   const cwd = wt && fs.existsSync(wt) ? wt : task.repo;
   if (!fs.existsSync(cwd)) throw new Error(`${cwd} is gone`);
@@ -50,7 +53,7 @@ export async function openSession(task: Task): Promise<string> {
   // does NOT submit on its own, and a trailing newline is unreliable: a shell
   // still finishing its rc files swallows it and the command sits at the prompt
   // forever (live-probed, twice).
-  await client.request("pane.send_input", { pane_id: paneId, text: `claude --resume ${sessionId}` });
+  await client.request("pane.send_input", { pane_id: paneId, text: command });
   await client.request("pane.send_keys", { pane_id: paneId, keys: ["enter"] });
   return paneId;
 }

@@ -6,8 +6,8 @@ import { archiveDir, archivedTaskFilePath, expandTilde, taskFilePath, tasksDir, 
 import { repoProblem } from "./repos.ts";
 import { withLock } from "./lock.ts";
 import { appendEvent } from "./journal.ts";
-import { DEFAULT_CONFIG, loadConfig } from "./config.ts";
-import type { NewTaskInput, Task, TaskRun, TaskStatus } from "./types.ts";
+import { AGENT_KINDS, DEFAULT_CONFIG, loadConfig } from "./config.ts";
+import type { AgentKind, Config, NewTaskInput, Task, TaskRun, TaskStatus } from "./types.ts";
 
 export class StoreError extends Error {}
 export class IllegalTransitionError extends StoreError {
@@ -30,7 +30,7 @@ const LEGAL_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
 // --- (de)serialization ------------------------------------------------------
 
 const FRONTMATTER_KEYS: Array<keyof Task> = [
-  "id", "title", "status", "repo", "priority", "size", "model", "worktree", "branch",
+  "id", "title", "status", "repo", "priority", "size", "agent", "model", "worktree", "branch",
   "permissionMode", "claudeArgs", "createdAt", "updatedAt", "queuedAt",
   "startedAt", "endedAt", "attempts", "maxAttempts", "rev", "run", "origin", "startNow",
 ];
@@ -59,7 +59,24 @@ export function parseTaskFile(content: string, sourcePath: string): Task {
   if (!(t.status in LEGAL_TRANSITIONS)) {
     throw new StoreError(`${sourcePath}: unknown status "${t.status}"`);
   }
-  return { ...t, claudeArgs: t.claudeArgs ?? [], prompt };
+  // every task before the agent field ran claude
+  return { ...t, agent: t.agent ?? "claude", claudeArgs: t.claudeArgs ?? [], prompt };
+}
+
+/**
+ * The model a task of this agent gets when it names none. Scoped per agent:
+ * defaults.model is CLAUDE's, and a codex task handed `-m opus` would die at
+ * launch.
+ */
+export function defaultModelFor(config: Config, agent: AgentKind): string {
+  return (agent === "claude" ? config.defaults.model : config.agents[agent].model).trim();
+}
+
+/** What the new-task form offers after "(default)", per agent — same scoping as defaultModelFor. */
+export function modelChoicesByAgent(config: Config): Record<AgentKind, string[]> {
+  return Object.fromEntries(
+    AGENT_KINDS.map((k) => [k, k === "claude" ? config.defaults.modelChoices : config.agents[k].modelChoices]),
+  ) as Record<AgentKind, string[]>;
 }
 
 /** Atomic write: temp file in the same directory + rename. */
@@ -187,6 +204,10 @@ export function createTask(input: NewTaskInput, opts?: { source?: string }): Tas
   const problem = repoProblem(repo);
   if (problem) throw new StoreError(`repo ${raw} ${problem}`);
 
+  if (input.agent !== undefined && !AGENT_KINDS.includes(input.agent)) {
+    throw new StoreError(`agent must be one of ${AGENT_KINDS.join("|")} (got "${input.agent}")`);
+  }
+
   const now = new Date().toISOString();
   // user config supplies the defaults; fall back to built-ins if it's invalid
   let config = DEFAULT_CONFIG;
@@ -196,6 +217,7 @@ export function createTask(input: NewTaskInput, opts?: { source?: string }): Tas
     // keep built-in defaults
   }
   const d = config.defaults;
+  const agent = input.agent ?? d.agent;
   const task: Task = {
     id: generateId(),
     title: input.title,
@@ -204,9 +226,10 @@ export function createTask(input: NewTaskInput, opts?: { source?: string }): Tas
     repo,
     priority: input.priority ?? 100,
     size: input.size ?? "M",
-    // "" is never stored: absent means claude's own default, and a key holding
-    // an empty string would reach agent.start as `--model ""`.
-    model: input.model?.trim() || d.model.trim() || undefined,
+    agent,
+    // "" is never stored: absent means the agent's own default, and a key
+    // holding an empty string would reach agent.start as `--model ""`.
+    model: input.model?.trim() || defaultModelFor(config, agent) || undefined,
     worktree: input.worktree ?? d.worktree,
     permissionMode: input.permissionMode ?? d.permissionMode,
     claudeArgs: input.claudeArgs ?? [],

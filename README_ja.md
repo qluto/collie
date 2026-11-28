@@ -1,6 +1,6 @@
 # collie 🐑🐑🐕
 
-Claude Code セッションのための**無人作業箱**。[Herdr](https://herdr.dev) —
+コーディングエージェント（Claude Code・Codex・Antigravity・Pi・Hermes Agent）のセッションのための**無人作業箱**。[Herdr](https://herdr.dev) —
 羊飼いの牧羊犬 — の上で動きます。
 
 昼のうちにコーディングタスクを投げ込んでおく。夜、あなたがキーボードの前にいない
@@ -28,6 +28,29 @@ collie にタスクを入れるということは、**「これは私がいな�
 - **`size`**（S/M/L）— トークン消費の見積もり。**ゲートとして効きます**:
   conservative なウィンドウは大きすぎるタスクを拾いません。
 - **`priority`** — キューの並び順だけ。
+
+### どのエージェントで動かすか
+
+タスクは既定で Claude Code で動きます。新規タスクフォームか
+`collie task add --agent` で `codex`（OpenAI Codex CLI）や `agy`（Google
+Antigravity CLI）を選べ、`[defaults] agent` で既定も変えられます。どれも人の
+操作を待たないように起動されます: codex は承認プロンプトなし・workspace-write
+サンドボックス（ネットワーク可、自動更新なし）、agy は `--mode auto` とタスクごとの
+設定ファイル（そのチェックアウトだけを信頼し、`[agents.agy] allow_hosts` の
+ホストにだけ到達可）で。クォータはプロバイダごと: Claude の枠が尽きても codex /
+agy のタスクは止まらず、codex / agy の上限はそのエージェントのタスクだけを止めます。
+
+[Pi](https://pi.dev/)（`pi`）と [Hermes Agent](https://hermes-agent.nousresearch.com/)
+（`hermes`）にも対応しています。**どちらにもサンドボックスはありません**: pi には
+承認の仕組みがなく、あなたの環境変数のまま判断したコマンドを実行します。hermes が
+確認するのは危険と判断したパターンだけです。それで構わないリポジトリで使ってください。
+pi の進捗はタスクごとの小さな拡張機能で、hermes は各タスク専用の `HERMES_HOME`
+（`~/.collie/runs/<id>/` 配下。`~/.hermes/.env` と `auth.json` をリンクし、
+`~/.hermes/config.yaml` のモデルを使う）で動きます。設定は `[agents.pi]` /
+`[agents.hermes]` です。
+
+新規タスクフォームに出すエージェントとその順番は `[defaults] agent_choices` で
+決められます。`collie task add --agent` はどれでも受け付けます。
 
 ### クォータは推定ではなく実測値
 
@@ -147,7 +170,7 @@ skip    OPS-7   no repo named OPS (repo/… label, project, team) — add it to 
 
 ### パーミッションモード
 
-既定は `auto` で、これは Claude Code 自身の既定でもあります: 低リスクなツール
+Claude のタスクだけに効きます。既定は `auto` で、これは Claude Code 自身の既定でもあります: 低リスクなツール
 呼び出しは実行され、残りはブロックされます。`bypassPermissions` は起動時に
 ダイアログを出しますが**ディスパッチャはこれに答えません**。指定したタスクは
 その前で固まります。
@@ -163,7 +186,8 @@ skip    OPS-7   no repo named OPS (repo/… label, project, team) — add it to 
 - [Herdr](https://herdr.dev) が動作していること（ソケットは
   `~/.config/herdr/herdr.sock`）
 - [Bun](https://bun.sh)
-- `PATH` の通った Claude Code
+- `PATH` の通った Claude Code（タスクで使うなら `codex` / `agy` / `pi` /
+  `hermes` も。`collie doctor` がそれぞれを報告します）
 
 ### 1. インストール
 
@@ -348,12 +372,12 @@ vim や htop と同じ全画面（オルタネートスクリーン）で動き�
 |---|---|
 | `1` `2` | Tasks / Config タブ |
 | `j k` / 矢印 | カーソル移動 |
-| `n` | 新規タスク（repo → タイトル → サイズ、そのあと `$EDITOR` でプロンプト） |
+| `n` | 新規タスク（repo → タイトル → サイズ → エージェント → モデル → 開始、そのあと `$EDITOR` でプロンプト） |
 | `d` | review → done へ昇格（done はアーカイブへ移動） |
 | `a` | asking のタスクに返答（そのペインに入力され、セッションが再開する） |
 | `r` | retry（review / failed。attempts をリセット） |
 | `J` | そのタスクの Herdr ペインへジャンプ |
-| `o` | そのタスクの Claude セッションを再開（`claude --resume`） |
+| `o` | そのタスクのエージェントのセッションを再開（`claude --resume` / `codex resume` / `agy --conversation`） |
 | `e` | プロンプト（または config）を `$EDITOR` で編集（queued のみ） |
 | `[` `]` | queued のタスクをキューの前へ／後ろへ |
 | `x` | queued は削除、実行中はキャンセル、dropped はブランチ破棄（確認あり） |
@@ -411,6 +435,7 @@ done / failed のタスクについて、クリーンな worktree チェック�
 
 ```
 collie task add --repo <path> --title <t> [--size S|M|L] [--priority N]
+                [--agent claude|codex|agy|pi|hermes] [--model <name>]
                 [--no-worktree] [--permission-mode <m>] [--prompt <text>]
 collie task list [--status s1,s2] [--json]
 collie task show <id>

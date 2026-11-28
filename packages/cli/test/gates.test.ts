@@ -4,8 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  DEFAULT_CONFIG, clearUsageCache, createTask, transition, updateTask,
-  type Config, type HerdrAgentInfo,
+  DEFAULT_CONFIG, clearUsageCache, createTask, limitsStatePath, transition, updateTask, writeAgentBlock,
+  writeQuotaState, type Config, type HerdrAgentInfo,
 } from "@collie/core";
 import { createCtx } from "../src/dispatcher/ctx.ts";
 import { planTick } from "../src/dispatcher/gates.ts";
@@ -185,5 +185,94 @@ describe("planTick presence", () => {
     const plan = planTick(ctx);
     expect(plan.mode).toBe("full");
     expect(plan.decision).not.toMatch(/presence/);
+  });
+});
+
+describe("planTick per-agent quota", () => {
+  const inAnHour = () => new Date(Date.now() + 3600_000);
+
+  test("claude's blockedUntil holds claude, a queued codex task still dispatches", () => {
+    createTask({ title: "claude first", repo: REPO, prompt: "p" });
+    const codex = createTask({ title: "codex", repo: REPO, prompt: "p", agent: "codex" });
+    writeQuotaState({ blockedUntil: inAnHour().toISOString() });
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task?.id).toBe(codex.id);
+  });
+
+  test("a claude-only queue under blockedUntil keeps the old decision", () => {
+    createTask({ title: "claude", repo: REPO, prompt: "p" });
+    writeQuotaState({ blockedUntil: inAnHour().toISOString() });
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task).toBeUndefined();
+    expect(plan.decision).toMatch(/^limit hit earlier; blocked until /);
+  });
+
+  test("Anthropic's limits refusing claude does not stop codex or agy", () => {
+    createTask({ title: "claude", repo: REPO, prompt: "p" });
+    const agy = createTask({ title: "agy", repo: REPO, prompt: "p", agent: "agy" });
+    fs.writeFileSync(limitsStatePath(), JSON.stringify({ sessionPct: 99, weeklyPct: 10, fetchedAt: Date.now() }));
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task?.id).toBe(agy.id);
+  });
+
+  test("the claude refusal is the decision when nothing else is queued", () => {
+    createTask({ title: "claude", repo: REPO, prompt: "p" });
+    fs.writeFileSync(limitsStatePath(), JSON.stringify({ sessionPct: 99, weeklyPct: 10, fetchedAt: Date.now() }));
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task).toBeUndefined();
+    expect(plan.decision).toMatch(/blocked by session limit/);
+  });
+
+  test("a codex block holds only codex tasks", () => {
+    createTask({ title: "codex", repo: REPO, prompt: "p", agent: "codex" });
+    const claude = createTask({ title: "claude", repo: REPO, prompt: "p" });
+    writeAgentBlock("codex", inAnHour());
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task?.id).toBe(claude.id);
+  });
+
+  test("a codex block with only codex queued says so", () => {
+    createTask({ title: "codex", repo: REPO, prompt: "p", agent: "codex" });
+    writeAgentBlock("codex", inAnHour());
+
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task).toBeUndefined();
+    expect(plan.decision).toMatch(/^codex limit hit earlier; blocked until /);
+  });
+
+  test("start-now: claude's hard stop holds only a claude task", () => {
+    writeQuotaState({ blockedUntil: inAnHour().toISOString() });
+    const codex = createTask({ title: "codex now", repo: REPO, prompt: "p", agent: "codex", startNow: true });
+    expect(planTick(createCtx(config({}), false)).task?.id).toBe(codex.id);
+  });
+
+  test("start-now: a task's own provider block still holds it", () => {
+    writeAgentBlock("agy", inAnHour());
+    createTask({ title: "agy now", repo: REPO, prompt: "p", agent: "agy", startNow: true });
+    const plan = planTick(createCtx(config({}), false));
+    expect(plan.task).toBeUndefined();
+    expect(plan.decision).toMatch(/held: agy limit hit/);
+  });
+
+  test("schedule, WIP and the size cap still hold non-claude agents", () => {
+    const running = createTask({ title: "r", repo: REPO, prompt: "p" });
+    transition(running.id, "running", undefined, { source: "test" });
+    createTask({ title: "codex", repo: REPO, prompt: "p", agent: "codex" });
+    expect(planTick(createCtx(config({ wipLimit: 1 }), false)).task).toBeUndefined();
+
+    const cfg = config({ wipLimit: 4 });
+    cfg.schedule = { windows: [], defaultMode: "paused" };
+    expect(planTick(createCtx(cfg, false)).task).toBeUndefined();
+  });
+
+  test("agent blocks merge instead of overwriting each other", () => {
+    writeAgentBlock("codex", inAnHour());
+    const state = writeAgentBlock("agy", inAnHour());
+    expect(Object.keys(state.agentBlockedUntil ?? {}).sort()).toEqual(["agy", "codex"]);
   });
 });

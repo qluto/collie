@@ -12,6 +12,14 @@ export interface HerdrAgentInfo {
   terminal_id?: string;
   workspace_id: string;
   revision?: number;
+  /** the agent name given to agent.start (collie: the task id) */
+  name?: string;
+  /**
+   * The agent's own session, once herdr has learned it (after the first turn).
+   * How a hookless agent's session id reaches collie; only `kind: "id"` holds
+   * an id.
+   */
+  agent_session?: { source?: string; kind?: string; value?: string };
 }
 
 /** Pushed event frame from events.subscribe. */

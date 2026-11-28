@@ -1,6 +1,7 @@
 # CLAUDE.md
 
-collie is an unattended-work box for Claude Code sessions on
+collie is an unattended-work box for coding-agent sessions (Claude Code by
+default; OpenAI Codex CLI and Google Antigravity CLI per task) on
 [Herdr](https://herdr.dev): toss tasks in by day (a task in collie means "this
 runs without me"), the dispatcher burns leftover token quota at night
 (presence × limits × burn-down), harvest the results in the morning (approve /
@@ -37,20 +38,26 @@ frames), `COLLIE_CCUSAGE_BIN` (fixture script instead of real ccusage).
    `status: backlog` reads as queued, a `defer:` line is dropped on next write.
 2. The dispatcher (`cli/src/dispatcher/`) ticks every 30s: reconcile against
    `agent.list` → watchdog (idle timeout, limit scrape, question scrape) →
-   gates (schedule window → presence post-process → quota.json blockedUntil →
-   WIP (running only) → asking_limit → `modeAdmits` + `limitsAllow` incl.
-   burn-down in `core/src/quota/gate.ts`) → dispatch: make the workspace
+   gates (schedule window → presence post-process → WIP (running only) →
+   asking_limit → `modeAdmits` → per-PROVIDER quota: claude candidates face
+   quota.json blockedUntil + `limitsAllow` incl. burn-down in
+   `core/src/quota/gate.ts`, codex/agy only their own `agentBlockedUntil`) →
+   dispatch: make the workspace
    (worktree.create, or workspace.create for a non-worktree task) → make the
    pane that carries the task's cwd AND env (`tab.create`, or the root pane
-   `workspace.create` already handed back) → agent.start into it → wait for
-   `interactive_ready` (auto-confirming the folder-trust dialog) →
+   `workspace.create` already handed back) → agent.start (`kind` from the
+   adapter) into it → wait for `interactive_ready` (answering the adapter's
+   known startup dialogs, cursor-aware — see Multi-agent tasks) →
    agent.prompt the one-line prompt pointer → transition to running LAST (crash
-   safety; half-spawned panes are adopted via the session-start hook).
-3. Spawned claude sessions get generated `--settings` with hooks that call
-   back into `collie hook <name>`; task identity rides env `COLLIE_TASK_ID`,
-   pane identity `HERDR_PANE_ID`. Completion = the session runs
-   `collie task complete <id>` (pre-allowed in generated permissions) →
-   review; a human promotes to done in the TUI.
+   safety; half-spawned panes are adopted via the session-start hook — claude
+   and pi only in practice, see Multi-agent tasks).
+3. Spawned sessions get hooks that call back into `collie hook <name>` —
+   claude via a generated `--settings` file, codex via inline `-c hooks.*`;
+   agy gets none (see below). Task identity rides env `COLLIE_TASK_ID`, pane
+   identity `HERDR_PANE_ID`. Completion = the session runs
+   `collie task complete <id>` (pre-allowed in every agent's generated
+   permissions; the prompt footer is shared) → review; a human promotes to
+   done in the TUI.
 
 ## Herdr wire facts (0.8.0 live-probed 2026-08-11, protocol 19; 0.9.0 re-probed 2026-09-11)
 
@@ -73,7 +80,13 @@ The CLI and the wire are NOT the same surface: `pane run` exists in the CLI,
 - Two things `agent.start` does NOT do, both learned the hard way:
   1. It refuses a pane whose login shell has not reached its prompt yet —
      `agent_pane_busy: not an available shell`. A fat zshrc takes a second, so
-     dispatch RETRIES rather than guessing a delay.
+     dispatch RETRIES rather than guessing a delay. Its cousin (0.9.5, live
+     2026-11-28): agent.start TYPES the launch command into that shell, and
+     until zsh's line editor is up the tty is canonical with a 1024-byte line
+     limit — a longer line is refused as `agent_start_input_failed` ("wait
+     for the shell prompt and retry"). Also retried (`START_RETRYABLE`), and
+     every adapter keeps its line short anyway: `agents.test.ts` pins each
+     under 1000 bytes with 150-char paths.
   2. It returns as soon as the launch is under way, NOT when the agent is
      usable: for a few seconds there is no named agent at all and
      `agent.prompt` answers `agent_not_ready: not an active named agent`.
@@ -142,6 +155,153 @@ The CLI and the wire are NOT the same surface: `pane run` exists in the CLI,
   percentages, inheriting the calling pane's cwd. One per session
   (`popup already open`), and `popup.close` names no id — which is why only
   `collie new --popup`, the process that knows it IS the popup, calls it.
+
+## Multi-agent tasks (claude | codex | agy | pi | hermes; live-probed 2026-11-28)
+
+herdr 0.9.5, claude 2.1.332, codex 0.172.0, agy 1.5.18, pi 1.7.0,
+hermes 0.23.3.
+
+- A task's `agent` (default `defaults.agent`, legacy files = claude) picks a
+  row of `AGENTS` in `core/src/agents.ts`: herdr kind, `launch()` (pure:
+  resolved paths in, `{args, env, files}` out — `launchFor` in dispatch.ts
+  does the git calls), dialog rules, `resumeCommand`, limit detector, and
+  the `hooks` / `reportsBlocked` / `anthropicQuota` capability flags that
+  everything else reads instead of asking "is this claude". The launch plan is
+  built AFTER the worktree and post_create and BEFORE the pane, because the
+  pane is born with its env and agy's comes from the plan.
+- `defaults.agent_choices` shapes ONLY the new-task form's agent row (which,
+  in which order); `task add --agent`, Linear and `defaults.agent` take any
+  kind. A default outside the choices is legal — the form then starts on the
+  first choice, and the Config tab says so.
+- `defaults.model` / `model_choices` / `permission_mode` and a task's
+  `claudeArgs` are CLAUDE's. Other agents read `[agents.<kind>]`; store.ts
+  scopes the model default per agent (`defaultModelFor`) — `-m opus` kills a
+  codex launch.
+- **Startup dialogs are answered cursor-aware, never with a bare Enter.**
+  claude 2.1.332's folder-trust dialog opens with `❯` on "No, exit", ABOVE
+  "Yes, I trust this folder"; the old blind Enter made claude exit ("didn't
+  start because this folder isn't trusted"). `resolveDialog` (pure, tested on
+  raw captures in `core/test/fixtures/dialogs/`) answers only when a rule's
+  markers are on screen, every option label is on exactly one line, and one
+  of them carries the cursor glyph; then it sends Up/Down by the delta plus
+  Enter. An Enter sent before the dialog has drawn is swallowed — the dialog
+  appears 1–2s AFTER `agent.start` returns `launch_pending`, which is why this
+  lives in the readiness loop. Key names: `Down`/`Enter` probed live; `Up` by
+  analogy, unprobed.
+- codex runs `-a never -s workspace-write` with
+  `sandbox_workspace_write.network_access=true` and `--add-dir` for
+  COLLIE_HOME, the repo's git common dir AND, in a worktree, the worktree's
+  own git dir (`.git/worktrees/<wt>`, where index.lock lives — commits fail
+  without it). `check_for_update_on_startup=false` because the update prompt
+  must NEVER be answered "Update now" (the rule targets Skip as a backstop);
+  `--dangerously-bypass-hook-trust` because the inline hooks otherwise raise a
+  "Hooks need review" prompt. collie's identity env
+  (COLLIE_TASK_ID, an overridden COLLIE_HOME) rides
+  `-c shell_environment_policy.set.<K>=…`: codex hands its commands only what
+  that policy lets through, and a user config with `inherit = "core"` strips
+  COLLIE_HOME — `task complete` then reads the wrong store ("no such task",
+  live) while hooks, which get the full pane env, work and hide it. Trusting a folder persists per REPO into
+  `~/.codex/config.toml` (worktrees of it are covered) — approved by the user.
+  codex hooks: SessionStart fires on the FIRST TURN, not at launch; there is
+  no Notification event (PermissionRequest is silent under `-a never`), so
+  codex's blocked state and heartbeat come from herdr and only SessionStart /
+  Stop / SessionEnd are wired. They are ONE `-c hooks={…}` whose entries all
+  run `"$COLLIE_HOOK"` — a `runs/<id>/hook` wrapper (`exec <bun> <index.ts>
+  hook "$@"`) named in the pane env — and `collie hook` with no name reads the
+  event from the payload's `hook_event_name`. Absolute bun + index.ts per
+  entry blew the 1024-byte line (see agent.start above). The `$VAR` needs
+  codex to run hook commands through a shell — its binary wraps them in an
+  `sh` read/printf pipeline, not live-probed; without it the hooks fail and
+  herdr's signals still carry the task.
+  `agent.prompt --wait` returned `done` early for codex — never use it as
+  completion.
+- agy cannot take per-session hooks (only a checkout-local
+  `.agents/hooks.json`, which would land in the user's repo), so it runs
+  hookless and `dispatcher/signals.ts` stands in: herdr's `agent_session`
+  (kind `id`, after the first turn) → `run.sessionId`; herdr `working` →
+  throttled heartbeat (for every agent); herdr `blocked` → task blocked and
+  back to running on working/idle/done (not `unknown`) for any agent with
+  `reportsBlocked: false`. agy runs `--mode auto --settings
+  runs/<id>/agy-settings.json` with `AGY_CLI_DISABLE_AUTO_UPDATE=1`: the
+  file trusts the cwd and grants `write_file` (COLLIE_HOME, git common dir),
+  `read_file` (collie checkout, the bun binary — unmounted paths are invisible
+  and bun dies EPERM), `command(<bun> <index.ts> task)` and one `read_url` per
+  `allow_hosts` entry (network is per host). NEVER `--add-dir` (agy then runs
+  commands in that dir, not the cwd) and never `--dangerously-skip-permissions`.
+- Quota is per provider. Anthropic's limits, ccusage and quota.json
+  `blockedUntil` gate claude candidates only; a claude-dry night still
+  dispatches codex/agy. A codex/agy limit hit writes
+  `agentBlockedUntil.<kind>` (merged, lenient read) from the printed time, else
+  `AGENT_LIMIT_BACKOFF_MIN` (60). Start-now is held only by its own
+  provider's block. A limit requeue closes the pane (agent names are the task
+  id) and burns no attempt.
+- pi has NO approval system and NO sandbox: `--no-approve` only means
+  trust-gated project files (.pi/ extensions and settings) are ignored rather
+  than asked about, and commands get the pane env unfiltered. Its hooks are an
+  EXTENSION collie writes per task (`runs/<id>/collie-pi-ext.ts`, loaded with
+  `-e` via jiti): session_start (at STARTUP, before the prompt) →
+  session-start, agent_settled (final idle — `agent_end` is not, pi may still
+  retry or compact) → stop, tool_execution_end → post-tool-use,
+  session_shutdown → session-end. Each handler spawns the wrapper detached
+  with `{session_id: ctx.sessionManager.getSessionId(), hook_event_name}` and
+  swallows everything — it runs inside pi's event loop. herdr gives pi no
+  agent_session; the extension is the session id's only source. `PI_OFFLINE=1`
+  stops the startup version check. No fixed limit phrase → `detectLimit` null.
+- hermes NEEDS a per-task `HERMES_HOME` (`runs/<id>/hermes-home`): it runs
+  tools and hooks in a gateway daemon per home, and that daemon keeps the env
+  of whichever launch started it — a shared home handed one task's commands
+  another pane's COLLIE_HOME ("no such task") and a dead pane's HERDR_PANE_ID.
+  The home links the user's `~/.hermes/.env`, `auth.json` and the
+  `herdr-agent-state` plugin (what makes herdr report its agent_session), and
+  gets a generated `config.yaml`: the user's own `model:` block copied
+  verbatim (`-m` names a model but not its provider/base_url), hooks with an
+  explicit collie name each, `hooks_auto_accept`, telemetry off (its "Help
+  improve Hermes?" prompt blocks startup), and
+  `terminal.client_env_passthrough` for COLLIE_* / HERDR_PANE_ID (the daemon
+  hands commands only those). `on_session_end` is NOT wired: its payload
+  carries turn_id/turn_exit_reason and it fired with the turn's post_llm_call,
+  so as session-end it would requeue a live task. hermes's wrapper unsets
+  HERDR_PANE_ID: a retry reuses the home and possibly the first attempt's
+  daemon, whose env names the dead pane, and session-start would write it into
+  run.paneId (→ requeued as pane_exited); the dispatcher records the pane
+  itself. Observed once in a probe home: hermes rewrote that config.yaml (with
+  a .bak) and left a `.env.bak-*` COPY of the linked `.env` beside it — assume
+  the runs dir can hold a copy of the user's hermes secrets. Resume needs the
+  same home (`HERMES_HOME=… hermes --resume <id>`), so nothing may clean up
+  runs/<id> while `o` is expected to work. `HERDR_AGENT=hermes` is set in the
+  pane env because the user's `hermes` may be a shell function that sets it.
+- pi and hermes report `interactive_ready: true` WHILE a blocking dialog is
+  still on screen, so the readiness loop resolves dialogs BEFORE accepting
+  ready, and after the settle sleep the screen is checked once more. And
+  `agent.prompt` answering `agent_prompted` is not proof: hermes swallowed its
+  first prompt — once with no trace, once SHOWN and then wiped by its late
+  init (the screen afterwards held only the `❯ Type / to browse commands…`
+  placeholder), and it reports ready while its banner is still rendering.
+  Hence `promptSettleMs` per adapter (hermes 8s) and `promptTaken`: within 10s
+  herdr must read the agent `working`, or the screen must show `<id>/prompt.md`
+  (whitespace-stripped) AND still show it `confirmMs` (4s) later in a deep
+  `recent` read; otherwise the prompt is sent ONCE more — never a third time.
+  Text that persists is never re-typed (a second agent.prompt is a second
+  task) — but hermes also left it sitting UNSUBMITTED in its input (paste
+  landed, Enter swallowed). So when herdr is not reading `working` and the
+  needle's last occurrence lies in the bottom 8 non-empty lines
+  (`needleInInput` — a submitted message has the agent's output below it), one
+  bare `pane.send_keys Enter` goes in; Enter on an empty input is harmless.
+  Still stuck after that → the watchdog. `done`/`blocked` are not evidence (an
+  unfocused tab reads done; a startup dialog reads blocked). And for hermes
+  `working` is no evidence at all: herdr 0.9.5 reads its agent_status `idle`
+  the whole time it works, so its blocked/heartbeat signals from herdr are
+  inert too — its hooks carry it. Nor is its status line a ready marker: the
+  `☤ <model> · ctx --` placeholders only change after the first turn.
+- Half-spawn adoption needs a session-start hook that records `run.paneId`
+  before the prompt: claude and pi have one; codex's SessionStart fires only on
+  the first turn, agy has none, and hermes's on_session_start timing is
+  unprobed. A dispatcher crash mid-dispatch therefore leaves such an orphan
+  holding the task-id agent name, and the retry burns an attempt on
+  `agent_name_taken`. Known gap.
+- Never reuse a pane after an agent exited in it (bracketed-paste garbage);
+  every dispatch makes a fresh pane. `o` runs `resumeCommand(task)` plain — a
+  human is present, so none of the unattended launch flags.
 
 ## Quota: real percentages, not token estimates
 
@@ -345,9 +505,10 @@ The CLI and the wire are NOT the same surface: `pane run` exists in the CLI,
   PATH has neither Homebrew prefix.
 - Two task axes, do not conflate them: `size` = token-cost estimate (feeds the
   quota math + conservative cap), `priority` = queue order ONLY (no gating
-  power). `model` is neither axis: free-form, passed verbatim as `--model`
-  (unset = claude's own default), which is why nothing validates it against an
-  enum. `defer` no longer exists — a task in collie is by definition
+  power). `model` is neither axis: free-form, passed verbatim as the task's
+  agent's model flag (`--model`, codex `-m`; unset = the agent's own default),
+  which is why nothing validates it against an enum. Its config default is
+  per agent too. `defer` no longer exists — a task in collie is by definition
   unattended, night-eligible work. New task fields need a `?? default` in
   `parseTaskFile` — existing files on disk predate them.
 - Same for config: `loadConfig` writes `DEFAULT_CONFIG_TOML` only when the file
@@ -435,9 +596,12 @@ The CLI and the wire are NOT the same surface: `pane run` exists in the CLI,
 - `retryTask` (human-initiated) resets `attempts` to 0; a plain requeue does
   not. Retrying an exhausted task with no reset gives the dispatcher zero
   retries, so the first hiccup fails it again immediately.
-- The dispatcher auto-confirms ONLY the folder-trust dialog. `bypassPermissions`
-  adds its own startup confirmation that nothing answers → the task wedges
-  until `ready_timeout_sec`. Default permission mode is `auto`.
+- The dispatcher answers ONLY the startup dialogs its adapter table lists
+  (folder trust for each agent, codex's update prompt → Skip). Anything else
+  is left alone to time out (`spawn_timeout`, last screen saved to
+  `runs/<id>/spawn-screen.txt`). For claude that includes the startup
+  confirmation `bypassPermissions` adds, so such a task wedges until
+  `ready_timeout_sec`. `permission_mode` (default `auto`) is claude-only.
 - Dispatcher SIGTERM handling: interrupt the inter-tick sleep AND exit
   non-zero (launchd KeepAlive restarts only on unsuccessful exit).
 - Hooks must always exit 0 and stay <200ms; failures are swallowed to

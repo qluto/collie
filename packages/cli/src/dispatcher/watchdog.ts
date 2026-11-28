@@ -1,10 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  detectLimitHit, getUsage, listTasks, readQuotaState, runsDir, transition, updateTask, writeQuotaState,
+  adapterFor, getUsage, listTasks, readQuotaState, runsDir, transition, updateTask, writeAgentBlock,
+  writeQuotaState,
 } from "@collie/core";
+import type { Task } from "@collie/core";
 import { log, untrackPane, type DispatcherCtx } from "./ctx.ts";
 import { extractText, reportStatus, requeueOrFail } from "./dispatch.ts";
+import { observeAgents } from "./signals.ts";
 
 /**
  * Route wedged work to a human, every tick:
@@ -15,6 +18,7 @@ import { extractText, reportStatus, requeueOrFail } from "./dispatch.ts";
  */
 export async function watchdog(ctx: DispatcherCtx): Promise<void> {
   if (ctx.degraded) return;
+  await observeAgents(ctx);
   const graceMs = ctx.config.dispatch.idleGraceMin * 60_000;
   const now = Date.now();
 
@@ -40,7 +44,7 @@ export async function watchdog(ctx: DispatcherCtx): Promise<void> {
     const suspiciousEarlyIdle = startedAtMs > 0 && now - startedAtMs < 3 * 60_000;
     const idleTimedOut = lastActivity > 0 && now - lastActivity >= graceMs;
     const paneId = task.run?.paneId;
-    if ((suspiciousEarlyIdle || idleTimedOut) && paneId && (await scrapeLimit(ctx, task.id, paneId))) {
+    if ((suspiciousEarlyIdle || idleTimedOut) && paneId && (await scrapeLimit(ctx, task, paneId))) {
       continue;
     }
     if (!idleTimedOut) continue;
@@ -93,11 +97,24 @@ export async function scrapeQuestions(ctx: DispatcherCtx): Promise<void> {
 }
 
 /**
- * Read the pane tail and look for Claude's limit-reached message. On a hit:
- * hard-stop dispatching until the reset time Claude itself printed (+jitter),
- * requeue the task WITHOUT consuming an attempt, and notify.
+ * Without a reset time to trust, a non-claude provider is left alone this long.
+ * A constant rather than config: it only applies when the agent printed no
+ * parseable time (agy's limit strings were never seen on a live screen, codex's
+ * time format is known from a single sample), and the cost of being wrong
+ * either way is one requeue — not worth a config key nobody would calibrate.
  */
-async function scrapeLimit(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<boolean> {
+export const AGENT_LIMIT_BACKOFF_MIN = 60;
+
+/**
+ * Read the pane tail and look for the task's agent's limit-reached message. On
+ * a hit: hard-stop dispatching THAT PROVIDER's tasks until the reset time the
+ * agent itself printed (+jitter), requeue the task WITHOUT consuming an
+ * attempt, and notify. Claude's hit is Anthropic's quota.json blockedUntil;
+ * codex/agy get their own entry, which gates only their own kind.
+ */
+export async function scrapeLimit(ctx: DispatcherCtx, task: Task, paneId: string): Promise<boolean> {
+  const taskId = task.id;
+  const adapter = adapterFor(task.agent);
   let text = "";
   try {
     const read = await ctx.herdr.request<Record<string, unknown>>("pane.read", {
@@ -107,35 +124,56 @@ async function scrapeLimit(ctx: DispatcherCtx, taskId: string, paneId: string): 
   } catch {
     return false;
   }
-  const hit = detectLimitHit(text);
+  const hit = adapter.detectLimit(text);
   if (!hit) return false;
 
-  const fallbackMs = 30 * 60_000; // unparseable reset phrase: cool down 30min
   const jitterMs = (2 + Math.random() * 3) * 60_000;
-  const until = new Date((hit.resetAt?.getTime() ?? Date.now() + fallbackMs) + jitterMs);
-  // Record the observed block total at the moment of the hit so the user can
-  // calibrate quota.block_budget_tokens against reality (session limits only).
-  const usage = getUsage();
-  const prevCeiling = readQuotaState().learnedBlockCeiling;
-  writeQuotaState({
-    blockedUntil: until.toISOString(),
-    lastLimitKind: hit.kind,
-    ...(hit.kind === "session" && usage.ok
-      ? { learnedBlockCeiling: Math.min(usage.blockUsedTokens, prevCeiling ?? Infinity) }
-      : {}),
-  });
-  log(ctx, `LIMIT HIT (${hit.kind}) on ${taskId}: resets "${hit.resetPhrase}" -> blocked until ${until.toISOString()}`);
+  if (adapter.kind === "claude") {
+    const fallbackMs = 30 * 60_000; // unparseable reset phrase: cool down 30min
+    const until = new Date((hit.resetAt?.getTime() ?? Date.now() + fallbackMs) + jitterMs);
+    // Record the observed block total at the moment of the hit so the user can
+    // calibrate quota.block_budget_tokens against reality (session limits only).
+    const usage = getUsage();
+    const prevCeiling = readQuotaState().learnedBlockCeiling;
+    writeQuotaState({
+      blockedUntil: until.toISOString(),
+      lastLimitKind: hit.kind as "session" | "weekly" | "opus",
+      ...(hit.kind === "session" && usage.ok
+        ? { learnedBlockCeiling: Math.min(usage.blockUsedTokens, prevCeiling ?? Infinity) }
+        : {}),
+    });
+    log(ctx, `LIMIT HIT (${hit.kind}) on ${taskId}: resets "${hit.resetPhrase}" -> blocked until ${until.toISOString()}`);
+    await requeueAfterLimit(ctx, taskId, paneId, `${hit.kind} limit hit; queue paused until ${until.toLocaleTimeString()}`);
+    return true;
+  }
 
+  const until = new Date((hit.resetAt?.getTime() ?? Date.now() + AGENT_LIMIT_BACKOFF_MIN * 60_000) + jitterMs);
+  writeAgentBlock(adapter.kind, until);
+  log(ctx, `LIMIT HIT (${adapter.kind} ${hit.kind}) on ${taskId}: ${
+    hit.resetPhrase ? `resets "${hit.resetPhrase}"` : `no reset time, backing off ${AGENT_LIMIT_BACKOFF_MIN}min`
+  } -> ${adapter.kind} blocked until ${until.toISOString()}`);
+  await requeueAfterLimit(ctx, taskId, paneId, `${adapter.kind} limit hit; ${adapter.kind} tasks paused until ${until.toLocaleTimeString()}`);
+  return true;
+}
+
+/**
+ * Back to the queue WITHOUT burning an attempt: the task did nothing wrong.
+ * The pane is closed too: the agent in it is named after the task, names are
+ * server-unique, and a survivor would make the retry die with
+ * agent_name_taken — which DOES burn attempts. Closed after the transition, so
+ * the session-end hook it may trigger finds the task already queued.
+ */
+async function requeueAfterLimit(ctx: DispatcherCtx, taskId: string, paneId: string, notice: string): Promise<void> {
   transition(taskId, "queued", { paneId: undefined, tabId: undefined, sessionId: undefined }, { source: "watchdog-limit" });
   untrackPane(ctx, taskId);
   try {
-    await ctx.herdr.request("notification.show", {
-      title: "collie",
-      body: `${hit.kind} limit hit; queue paused until ${until.toLocaleTimeString()}`,
-      sound: "request",
-    });
+    await ctx.herdr.request("pane.close", { pane_id: paneId });
+  } catch (err) {
+    log(ctx, `task ${taskId}: pane.close ${paneId} after limit hit failed: ${(err as Error).message}`);
+  }
+  try {
+    await ctx.herdr.request("notification.show", { title: "collie", body: notice, sound: "request" });
   } catch {
     // best-effort
   }
-  return true;
 }

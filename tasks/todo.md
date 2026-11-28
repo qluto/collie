@@ -636,3 +636,38 @@ dispatch を書き換えて実機 E2E で両パス緑。
 ### Review
 - 全リポジトリから呼べるよう、配置は project skill ではなくリポジトリ同梱 + ユーザースキルへの symlink
 - `--prompt "- x"` は parseArgs で落ちるため、スキルでは `--prompt=` を必須にした
+
+## Multi-agent tasks: claude | codex | agy (2026-11-28)
+
+Spec (probes live-verified 2026-11-28 on herdr 0.9.5, claude 2.1.332, codex 0.172.0, agy 1.5.18):
+- [x] Task field `agent` ("claude" default; FRONTMATTER_KEYS, `?? "claude"` in parseTaskFile, enum check in createTask);
+      `model`/`defaults.model`/`claudeArgs`/`permissionMode` scoped to claude; per-agent model default/choices + extra args in config `[agents.codex]`/`[agents.agy]` (CHANGELOG)
+- [x] Adapter table per kind (core): herdr kind, args/env builder, startup-dialog rules, resume command, limit regex, session-id source, hooks available
+- [x] Startup dialogs are cursor-aware: find the target option line + the cursor line, move, Enter (claude 2.1.332 defaults to "No, exit" — bare Enter quits: live bug)
+- [x] codex: `-c check_for_update_on_startup=false`, inline `-c hooks.*` + `--dangerously-bypass-hook-trust`, `-a never -s workspace-write -c sandbox_workspace_write.network_access=true --add-dir $COLLIE_HOME --add-dir <git common dir> --add-dir <worktree git-dir>`; auto-confirm "Trust this folder?" (per repo, writes ~/.codex/config.toml — user approved)
+- [x] agy: no hooks (only via checkout-local .agents/hooks.json); env AGY_CLI_DISABLE_AUTO_UPDATE=1; `--mode auto --settings runs/<id>/agy-settings.json` {trustedWorkspaces:[cwd], permissions.allow: write_file/read_file/command/read_url per host}; never --add-dir
+- [x] hook.ts: session id from `session_id` (claude/codex); agy session from herdr `agent_session.value`
+- [x] Hookless signals: dispatcher bumps heartbeat from herdr `working`; herdr `blocked` -> task blocked for agents without a Notification hook
+- [x] gates: Anthropic limits / blockedUntil / start-now hard stop are claude-only; per-agent limit scrape + per-agent block
+- [x] Entry points: `task add --agent`, TUI new-task agent row (below title), card/detail/config/doctor, `o` resume per agent
+
+### Review (2026-11-28)
+- Stage 1 (core/CLI/dispatcher/hooks) and stage 2 (TUI form/card/detail/config, `o`, doctor, docs) landed in the working tree; `bun test` and `bunx tsc --noEmit` green.
+- Cursor-aware dialog resolver checked against raw pane.read captures (core/test/fixtures/dialogs): claude Down+Enter, codex/agy Enter.
+- Not live-verified: a full codex/agy night (dispatch → limit hit → requeue), the `Up` key name, codex's handling of silent exit-0 hooks, agy's limit strings on screen.
+- Known gap: hookless agy has no session-start adoption — a dispatcher crash mid-dispatch leaves an orphan agent holding the task-id name.
+
+## Pi + Hermes, configurable agent choices (2026-11-28)
+
+Probes: pi 1.7.0, hermes 0.23.3 (live, completion path passed for both).
+- [x] `[defaults] agent_choices` (form row only; validated, deduped, non-empty); Config tab line + note when defaults.agent is not offered
+- [x] pi adapter: `--no-approve -e runs/<id>/collie-pi-ext.ts [--model]`, `PI_OFFLINE=1`; extension spawns the hook wrapper per event (session_start/agent_settled/tool_execution_end/session_shutdown); trust-dialog backstop (`→`, exact-label matching); `pi --session`; no limit phrase
+- [x] hermes adapter: per-task HERMES_HOME (links .env/auth.json/plugin, generated config.yaml with user's model block, explicit-name hooks, telemetry off, env passthrough), `HERDR_AGENT=hermes`, `--accept-hooks [-m]`; telemetry-dialog backstop (radio marks); resume inside the task's home; no limit phrase
+- [x] Dispatch: post-ready dialog recheck; `promptSettleMs` per adapter; `promptTaken` verification + one resend; LaunchPlan `links`
+- [x] doctor: pi/hermes, function-wrapped binaries resolved via `whence -p`/`type -P`
+- [x] Docs: CLAUDE.md, READMEs, SKILL.md, CHANGELOG; fixtures for pi/hermes screens
+
+### Review (2026-11-28)
+- `bun test` / `bunx tsc --noEmit` green; resolver pinned to raw pi/hermes captures; pi extension executed in-process against a fake wrapper.
+- hermes `on_session_end` deliberately unwired (per-turn per the probe dumps; would requeue a live task).
+- Not live-verified: the collie-generated pi extension and hermes config end to end; `promptTaken` against a real lost prompt; hermes gateway daemons lingering per task home after the session ends.

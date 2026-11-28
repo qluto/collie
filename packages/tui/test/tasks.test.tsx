@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { render } from "ink-testing-library";
-import { AnswerForm, TaskList, orderedTasks } from "../src/views/tasks.tsx";
+import { AnswerForm, TaskList, orderedTasks, sizeAndRunner } from "../src/views/tasks.tsx";
 import type { Task } from "@collie/core";
 
 const task = (over: Partial<Task>): Task => ({
@@ -11,6 +11,7 @@ const task = (over: Partial<Task>): Task => ({
   repo: "/tmp/repo",
   priority: 100,
   size: "M",
+  agent: "claude",
   worktree: false,
   permissionMode: "acceptEdits",
   claudeArgs: [],
@@ -350,5 +351,14 @@ describe("orderedTasks", () => {
     // a done task that somehow sits in the working set still drops out
     expect(orderedTasks([...live, task({ id: "d3", status: "done" })]).map((t) => t.id))
       .toEqual(["r1", "f1"]);
+  });
+});
+
+describe("sizeAndRunner", () => {
+  test("claude goes unsaid; other agents are named, model attached", () => {
+    expect(sizeAndRunner({ size: "M", agent: "claude" })).toBe("M");
+    expect(sizeAndRunner({ size: "M", agent: "claude", model: "fable" })).toBe("M @fable");
+    expect(sizeAndRunner({ size: "S", agent: "codex", model: "gpt-5.5" })).toBe("S codex@gpt-5.5");
+    expect(sizeAndRunner({ size: "L", agent: "agy" })).toBe("L agy");
   });
 });

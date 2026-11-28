@@ -124,6 +124,45 @@ describe("config", () => {
     expect(() => parseConfig(`[defaults]\nmodel_choices = [" "]\n`)).toThrow(ConfigError);
   });
 
+  test("defaults.agent is claude unless named, and must be a known kind", () => {
+    expect(parseConfig("").defaults.agent).toBe("claude");
+    expect(parseConfig(DEFAULT_CONFIG_TOML).defaults.agent).toBe("claude");
+    expect(parseConfig(`[defaults]\nagent = "codex"\n`).defaults.agent).toBe("codex");
+    expect(() => parseConfig(`[defaults]\nagent = "gemini"\n`)).toThrow(ConfigError);
+  });
+
+  test("defaults.agent_choices: all agents by default; validated, deduped, never empty", () => {
+    expect(parseConfig("").defaults.agentChoices).toEqual(["claude", "codex", "agy", "pi", "hermes"]);
+    expect(parseConfig(DEFAULT_CONFIG_TOML).defaults.agentChoices).toEqual(DEFAULT_CONFIG.defaults.agentChoices);
+    expect(parseConfig(`[defaults]\nagent_choices = ["pi", "claude", "pi"]\n`).defaults.agentChoices).toEqual(["pi", "claude"]);
+    expect(() => parseConfig(`[defaults]\nagent_choices = ["gemini"]\n`)).toThrow(ConfigError);
+    expect(() => parseConfig(`[defaults]\nagent_choices = []\n`)).toThrow(ConfigError);
+    expect(() => parseConfig(`[defaults]\nagent_choices = [""]\n`)).toThrow(ConfigError);
+    // a default outside the choices is legal: it still applies to the CLI and Linear
+    expect(parseConfig(`[defaults]\nagent = "codex"\nagent_choices = ["pi"]\n`).defaults.agent).toBe("codex");
+  });
+
+  test("[agents.*]: the template and the built-in defaults agree; every key survives absence", () => {
+    expect(parseConfig(DEFAULT_CONFIG_TOML).agents).toEqual(DEFAULT_CONFIG.agents);
+    expect(parseConfig("").agents).toEqual(DEFAULT_CONFIG.agents);
+    expect(DEFAULT_CONFIG.agents.codex).toEqual({ model: "", modelChoices: [], args: [] });
+    expect(DEFAULT_CONFIG.agents.pi).toEqual({ model: "", modelChoices: [], args: [] });
+    expect(DEFAULT_CONFIG.agents.hermes).toEqual({ model: "", modelChoices: [], args: [] });
+    expect(DEFAULT_CONFIG.agents.agy.allowHosts).toContain("github.com");
+
+    const set = parseConfig(
+      `[agents.codex]\nmodel = "gpt-5.5"\nmodel_choices = [" gpt-5.5 "]\nargs = ["--search"]\n` +
+        `[agents.agy]\nallow_hosts = ["example.com"]\n`,
+    );
+    expect(set.agents.codex).toEqual({ model: "gpt-5.5", modelChoices: ["gpt-5.5"], args: ["--search"] });
+    expect(set.agents.agy.allowHosts).toEqual(["example.com"]);
+    expect(set.agents.agy.model).toBe(""); // absent key -> default
+
+    expect(() => parseConfig(`[agents.codex]\nargs = "--search"\n`)).toThrow(ConfigError);
+    expect(() => parseConfig(`[agents.agy]\nmodel_choices = [""]\n`)).toThrow(ConfigError);
+    expect(() => parseConfig(`[agents.agy]\nallow_hosts = [1]\n`)).toThrow(ConfigError);
+  });
+
   test("dispatch.keep_awake defaults on and must be a boolean", () => {
     expect(parseConfig("").dispatch.keepAwake).toBe(true);
     expect(parseConfig(`[dispatch]\nkeep_awake = false\n`).dispatch.keepAwake).toBe(false);

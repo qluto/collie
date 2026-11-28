@@ -1,9 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HerdrClient, getTask, logsDir, transition, updateTask } from "@collie/core";
+import { HerdrClient, getTask, hookNameForEvent, logsDir, transition, updateTask } from "@collie/core";
 
 /**
- * Claude Code hook entrypoints. Contract: NEVER block or fail the session —
+ * Agent hook entrypoints — claude's settings hooks (`collie hook <name>`) and
+ * codex's inline `-c hooks=…`, which call runs/<id>/hook with no name, so the
+ * name comes from the payload's `hook_event_name` (agy takes none; see
+ * agents.ts). Both send a snake_case JSON payload with `session_id`, which is
+ * all that is read from it besides claude's Notification `message`.
+ * Contract: NEVER block or fail the session —
  * always exit 0, keep total work well under 200ms, swallow and log errors.
  * Task identity comes from COLLIE_TASK_ID (set by the dispatcher's
  * agent.start env); pane identity from HERDR_PANE_ID (set by Herdr).
@@ -31,11 +36,15 @@ async function readStdinJson(timeoutMs = 500): Promise<Record<string, unknown>> 
 }
 
 export async function runHookCommand(argv: string[]): Promise<number> {
-  const [name] = argv;
   const taskId = process.env.COLLIE_TASK_ID;
-  if (!taskId || !name) return 0; // not one of our sessions — stay silent
+  if (!taskId) return 0; // not one of our sessions — stay silent
+  let name = argv[0];
   try {
     const payload = await readStdinJson();
+    // codex's hooks call the per-task wrapper with no name (launch-line bytes);
+    // the event is in the payload
+    if (!name && typeof payload.hook_event_name === "string") name = hookNameForEvent(payload.hook_event_name);
+    if (!name) return 0;
     const task = getTask(taskId);
     if (!task) {
       hlog(`${name}: unknown task ${taskId}`);

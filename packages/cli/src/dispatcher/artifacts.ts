@@ -3,22 +3,26 @@ import * as path from "node:path";
 import { runsDir } from "@collie/core";
 import type { Task } from "@collie/core";
 
+/** Absolute path of the cli entry point that hooks and the completion protocol call. */
+export function cliEntry(): string {
+  return path.resolve(import.meta.dir, "..", "index.ts");
+}
+
 /** Absolute "bun <cli-entry>" invocation used in prompts and hook settings. */
 export function absBin(): string {
-  const entry = path.resolve(import.meta.dir, "..", "index.ts");
-  return `${process.execPath} ${entry}`;
+  return `${process.execPath} ${cliEntry()}`;
 }
 
 export function promptPath(taskId: string): string {
   return path.join(runsDir(taskId), "prompt.md");
 }
 
-export function settingsPath(taskId: string): string {
-  return path.join(runsDir(taskId), "settings.json");
-}
-
-const HOOK_EVENTS = ["SessionStart", "Stop", "Notification", "PostToolUse", "SessionEnd"] as const;
-
+/**
+ * The prompt file every agent is pointed at. Its completion footer is shared:
+ * `collie task complete` is how a run ends whichever agent did the work.
+ * Agent-specific files (claude's hook settings, agy's sandbox grants) come from
+ * the adapter's launch plan instead.
+ */
 export function writeRunArtifacts(task: Task): void {
   fs.mkdirSync(runsDir(task.id), { recursive: true });
 
@@ -37,25 +41,9 @@ If you determine the task cannot be completed, run:
 Do this as your final action. Do not ask whether to run it.
 `;
   fs.writeFileSync(promptPath(task.id), task.prompt + footer);
-
-  const hookCommand = (name: string) => `${absBin()} hook ${name}`;
-  const settings = {
-    permissions: {
-      // The completion callback must never hit a permission prompt at 3am.
-      allow: [`Bash(${absBin()} task:*)`],
-      additionalDirectories: [runsDir(task.id)],
-    },
-    hooks: Object.fromEntries(
-      HOOK_EVENTS.map((event) => [
-        event,
-        [{ hooks: [{ type: "command", command: hookCommand(event.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()) }] }],
-      ]),
-    ),
-  };
-  fs.writeFileSync(settingsPath(task.id), JSON.stringify(settings, null, 2));
 }
 
-/** The one-line pointer injected into the interactive claude session. */
+/** The one-line pointer injected into the interactive agent session. */
 export function pointerPrompt(taskId: string): string {
   return `Read the file ${promptPath(taskId)} and carry out the task it specifies. Follow its completion-reporting instructions exactly.`;
 }

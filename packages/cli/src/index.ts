@@ -21,11 +21,12 @@ function useProductionReact(): void {
   process.env.NODE_ENV ??= "production";
 }
 
-const USAGE = `collie — task queue for Claude Code sessions on Herdr
+const USAGE = `collie — task queue for coding-agent sessions on Herdr
 
 Usage:
   collie task add --repo <path> --title <t> [--size S|M|L] [--priority N]
-                     [--model <name>] [--no-worktree] [--permission-mode <m>]
+                     [--agent claude|codex|agy|pi|hermes] [--model <name>]
+                     [--no-worktree] [--permission-mode <m>]   (claude only)
                      [--prompt <text>]           (omit --prompt to open $EDITOR)
                      [--now]                     (start now, past schedule/quota gates)
   collie task list [--status s1,s2] [--json]

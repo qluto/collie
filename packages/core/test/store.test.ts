@@ -64,6 +64,39 @@ describe("store basics", () => {
     expect(createTask({ title: "c", repo: REPO, prompt: "p", model: "  " }).model).toBeUndefined();
   });
 
+  test("agent: claude by default, stored, validated; legacy files read as claude", () => {
+    const plain = createTask({ title: "a", repo: REPO, prompt: "p" });
+    expect(plain.agent).toBe("claude");
+    expect(serializeTask(getTask(plain.id)!)).toContain("agent: claude");
+
+    const codex = createTask({ title: "b", repo: REPO, prompt: "p", agent: "codex" });
+    expect(getTask(codex.id)!.agent).toBe("codex");
+
+    expect(() => createTask({ title: "c", repo: REPO, prompt: "p", agent: "gemini" as never })).toThrow(/agent must be one of/);
+
+    const legacy = serializeTask(plain).replace("agent: claude\n", "");
+    expect(legacy).not.toContain("agent:");
+    expect(parseTaskFile(legacy, "mem").agent).toBe("claude");
+  });
+
+  test("defaults.agent applies when the creator names none", () => {
+    fs.writeFileSync(path.join(process.env.COLLIE_HOME!, "config.toml"), `[defaults]\nagent = "agy"\n`);
+    expect(createTask({ title: "a", repo: REPO, prompt: "p" }).agent).toBe("agy");
+    expect(createTask({ title: "b", repo: REPO, prompt: "p", agent: "claude" }).agent).toBe("claude");
+  });
+
+  // defaults.model is claude's: `-m opus` would kill a codex launch
+  test("defaults.model reaches only claude tasks; each agent gets its own default", () => {
+    fs.writeFileSync(
+      path.join(process.env.COLLIE_HOME!, "config.toml"),
+      `[defaults]\nmodel = "opus"\n[agents.codex]\nmodel = "gpt-5.5"\n`,
+    );
+    expect(createTask({ title: "a", repo: REPO, prompt: "p" }).model).toBe("opus");
+    expect(createTask({ title: "b", repo: REPO, prompt: "p", agent: "codex" }).model).toBe("gpt-5.5");
+    expect(createTask({ title: "c", repo: REPO, prompt: "p", agent: "agy" }).model).toBeUndefined();
+    expect(createTask({ title: "d", repo: REPO, prompt: "p", agent: "codex", model: "o4" }).model).toBe("o4");
+  });
+
   // Absent is the default (wait for the schedule window); only `true` is stored.
   test("startNow at creation round-trips, and the default writes no key", () => {
     const now = createTask({ title: "a", repo: REPO, prompt: "p", startNow: true });

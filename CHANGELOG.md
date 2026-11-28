@@ -7,6 +7,97 @@ heading shape.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-28
+
+### Added
+- A task can run on OpenAI's Codex CLI or Google's Antigravity CLI instead of
+  Claude Code: `collie task add --agent codex|agy`, or `[defaults] agent` for
+  every new task (default `claude`; existing tasks stay claude). `--model`
+  goes to whichever agent runs the task. collie launches each agent so that
+  nothing waits for a human: codex without approval prompts in its
+  workspace-write sandbox (network on, update check off, hooks wired back into
+  collie), agy under `--mode auto` with a per-task settings file that trusts
+  the checkout and allows only the hosts you list. agy takes no per-session
+  hooks, so collie follows it through herdr instead: pane status for activity
+  and for waiting on a human, and herdr's record for the session id.
+- Two more agents: Pi (`--agent pi`) and Hermes Agent (`--agent hermes`).
+  **Neither has a sandbox.** Pi has no approval system and runs commands with
+  your environment as it decides. Hermes asks only about patterns it considers
+  dangerous.
+  - collie launches Pi with `--no-approve`, so project-local `.pi/` files are
+    ignored rather than asked about. A per-task extension reports Pi's session
+    id and progress back to collie.
+  - Each Hermes task gets its own `HERMES_HOME` in `~/.collie/runs/<id>/`. It
+    links your `~/.hermes/.env`, `auth.json` and the herdr plugin, and uses the
+    model from your `~/.hermes/config.yaml`. In testing, Hermes left a backup
+    copy of `.env` in that folder, so assume the runs folder can hold a copy of
+    your Hermes secrets.
+  - `o` reopens a Hermes session inside that home.
+  - Neither agent prints a fixed usage-limit message. If one runs out, the
+    task goes idle and lands in review the ordinary way.
+- After an agent reports ready, collie checks the screen once more and
+  answers any startup dialog that is still open. Pi and Hermes report ready
+  while their dialog is still showing. collie also checks that the prompt
+  landed: the agent must start working, or the prompt text must appear on
+  screen and still be there a few seconds later. If neither happens, collie
+  sends the prompt once more, and never a third time. If the text is still
+  sitting unsent in the agent's input box, collie presses Enter once instead
+  of typing it again. Hermes had swallowed the
+  first prompt even though herdr reported it as sent; once it even showed the
+  text and then cleared it. Hermes now also waits 8 seconds after reporting
+  ready before collie prompts it.
+- Quota is per provider now. Anthropic's usage limits and a scraped claude
+  limit hit hold claude tasks only, so a night that runs out of claude quota
+  still dispatches codex and agy tasks. A codex or agy limit hit pauses only
+  that agent's tasks, until the time the agent printed or for 60 minutes when
+  it printed none. The task goes back to the queue without using up an attempt.
+- **New config section — `collie update` and `collie doctor` name it, but
+  existing config.toml files do not grow it:** `[agents.codex]` and
+  `[agents.agy]`, `[agents.pi]` and `[agents.hermes]` (`model`,
+  `model_choices`, `args`; agy also `allow_hosts`), plus two new keys under
+  `[defaults]`: `agent`, and `agent_choices`, which sets the agents the
+  new-task form offers and their order (default: all five). All of them have defaults, so
+  you only need to add them to change something.
+  `[defaults] model` / `model_choices` / `permission_mode` now apply only to
+  claude tasks.
+- In the TUI and `collie new`, the new-task form has an `agent:` step after
+  size (preset to `[defaults] agent`), and the model step then offers that
+  agent's own `model_choices`. Only the agents in `[defaults] agent_choices`
+  are offered; if `[defaults] agent` is not among them, the form starts on the
+  first one, and the Config tab notes it. The last step is one line taller, but the repo
+  step with its candidate list is still the tallest, so a popup that fit the
+  form before still does. The task list shows a
+  non-claude task as `M codex@gpt-5.5` / `M agy`, Detail has an `agent` row
+  (the permission row now appears only for claude tasks), and the Config tab
+  has an `🤖 agents` section.
+- `o` reopens a finished task's session with that agent's own resume command
+  (`claude --resume`, `codex resume`, `agy --conversation`, `pi --session`,
+  `hermes --resume`).
+- `collie doctor` reports whether `codex`, `agy`, `pi` and `hermes` are
+  installed (a `hermes` that is a shell function wrapping the binary is
+  resolved to the binary), with their
+  versions, looking them up the way the task's login shell would. A missing
+  one is only a note, unless a queued or running task uses it; then it is a
+  warning.
+
+### Fixed
+- An agent launch that herdr refuses with `agent_start_input_failed` is now
+  retried until the start deadline. herdr types the launch command into a
+  shell, and until the shell is ready it refuses lines over 1024 bytes. Before
+  this, the refusal used up the task's attempts. codex's launch line is also
+  much shorter now, so it no longer comes near that limit.
+- After a limit hit (claude included), collie now closes the task's pane as
+  it puts the task back in the queue. The agent left in that pane kept the
+  task's name, so the retry failed with `agent_name_taken` and used up an
+  attempt.
+- Claude Code 2.1.332 opens its folder-trust dialog with the cursor on
+  "No, exit", so collie's automatic Enter made claude quit ("Claude Code didn't
+  start because this folder isn't trusted"). The task then failed to start in
+  every new repo or worktree. collie now reads where the cursor is and moves it
+  to "Yes, I trust this folder" before pressing Enter. A startup dialog collie
+  does not recognise is left alone rather than answered blind; the last screen
+  is saved to `runs/<id>/spawn-screen.txt` when a start times out.
+
 ## [0.4.0] - 2026-11-14
 
 ### Added

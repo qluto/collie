@@ -61,9 +61,10 @@ EOF
 | --- | --- | --- |
 | `--size S\|M\|L` | Estimated token cost. Feeds the quota gates. Conservative windows skip `L`. | `M` |
 | `--priority N` | Queue order only, **lower runs first**. | `100` |
-| `--model <name>` | Passed to `claude --model`. Set only if the user asked. | config, else claude's default |
+| `--agent claude\|codex\|agy\|pi\|hermes` | Which agent CLI runs it. Set only if the user asked for that agent (Codex, Antigravity, Pi, Hermes Agent). pi and hermes run unsandboxed. | config `defaults.agent`, else `claude` |
+| `--model <name>` | Passed to that agent's model flag. Set only if the user asked. | config, else the agent's default |
 | `--no-worktree` | Run in the repo checkout itself, on whatever is checked out there. | worktree |
-| `--permission-mode <m>` | Leave unset. `bypassPermissions` wedges at a startup dialog and `manual` waits for a human. | `auto` |
+| `--permission-mode <m>` | Claude only. Leave unset. `bypassPermissions` wedges at a startup dialog and `manual` waits for a human. | `auto` |
 
 Size guide: **S** is one file or a small fix, **M** is a normal bug or feature,
 **L** is a multi-package change or a long investigation.

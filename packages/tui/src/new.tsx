@@ -1,10 +1,11 @@
 import React from "react";
 import { Box, Text, render } from "ink";
 import {
-  DEFAULT_CONFIG, closePopup, createTask, discoverRepos, listTasks, loadConfig, repoRootOf,
+  DEFAULT_CONFIG, closePopup, modelChoicesByAgent, createTask, discoverRepos, listTasks, loadConfig, repoRootOf,
   showNotification,
   stripPromptTemplate,
 } from "@collie/core";
+import type { AgentKind } from "@collie/core";
 import { NewTaskForm, type NewTaskDraft } from "./views/newTask.tsx";
 import { ENTER_ALT_SCREEN, LEAVE_ALT_SCREEN, editInEditor } from "./editor.ts";
 
@@ -22,7 +23,9 @@ export function Standalone(props: {
   knownRepos: string[];
   /** forwarded to the form; only the row-geometry tests pass it */
   checkRepo?: (repo: string) => string | null;
-  modelChoices?: string[];
+  defaultAgent?: AgentKind;
+  agentChoices?: AgentKind[];
+  modelChoices?: Partial<Record<AgentKind, string[]>>;
   onDone: (draft: NewTaskDraft | null) => void;
 }): React.JSX.Element {
   return (
@@ -31,6 +34,8 @@ export function Standalone(props: {
       <NewTaskForm
         knownRepos={props.knownRepos}
         checkRepo={props.checkRepo}
+        defaultAgent={props.defaultAgent}
+        agentChoices={props.agentChoices}
         modelChoices={props.modelChoices}
         onSubmit={props.onDone}
         onCancel={() => props.onDone(null)}
@@ -69,9 +74,9 @@ async function report(message: string, sound: "none" | "done" | "request"): Prom
 
 export async function runNewTask(opts: { popup?: boolean } = {}): Promise<number> {
   const repos = knownRepos();
-  let modelChoices: string[] = DEFAULT_CONFIG.defaults.modelChoices;
+  let config = DEFAULT_CONFIG;
   try {
-    modelChoices = loadConfig().defaults.modelChoices;
+    config = loadConfig();
   } catch {
     // an unreadable config must not cost the capture form
   }
@@ -81,9 +86,16 @@ export async function runNewTask(opts: { popup?: boolean } = {}): Promise<number
   const answered = new Promise<NewTaskDraft | null>((resolve) => {
     settle = resolve;
   });
-  const app = render(<Standalone knownRepos={repos} modelChoices={modelChoices} onDone={(d) => settle(d)} />, {
-    exitOnCtrlC: true,
-  });
+  const app = render(
+    <Standalone
+      knownRepos={repos}
+      defaultAgent={config.defaults.agent}
+      agentChoices={config.defaults.agentChoices}
+      modelChoices={modelChoicesByAgent(config)}
+      onDone={(d) => settle(d)}
+    />,
+    { exitOnCtrlC: true },
+  );
   void app.waitUntilExit().then(() => settle(null)); // ctrl+c
   const draft = await answered;
   app.unmount();
@@ -113,7 +125,10 @@ export async function runNewTask(opts: { popup?: boolean } = {}): Promise<number
   let task;
   try {
     task = createTask(
-      { title: draft.title, repo: draft.repo, prompt, size: draft.size, model: draft.model, startNow: draft.startNow },
+      {
+        title: draft.title, repo: draft.repo, prompt, size: draft.size, agent: draft.agent, model: draft.model,
+        startNow: draft.startNow,
+      },
       { source: opts.popup ? "popup" : "cli" },
     );
   } catch (err) {

@@ -2,7 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { configPath, ensureDataDirs, expandTilde } from "./paths.ts";
-import type { Config, PermissionMode, ScheduleMode, ScheduleWindow, TaskSize, WorktreeSettings } from "./types.ts";
+import type {
+  AgentKind, AgentSettings, Config, PermissionMode, ScheduleMode, ScheduleWindow, TaskSize, WorktreeSettings,
+} from "./types.ts";
 
 export const DEFAULT_CONFIG_TOML = `[dispatch]
 wip_limit = 2
@@ -79,6 +81,14 @@ close = false
 roots = []
 
 [defaults]
+# Agent CLI a task runs on unless it names its own: claude|codex|agy.
+# permission_mode / model / model_choices below are claude's; the other
+# agents' settings live under [agents.<kind>].
+agent = "claude"
+# Which agents the new-task form offers, in this order. Only the form: the CLI's
+# --agent takes any supported one. If agent above is not listed, the form
+# preselects the first entry.
+agent_choices = ["claude", "codex", "agy", "pi", "hermes"]
 # auto|acceptEdits|plan|manual|dontAsk|bypassPermissions (claude --permission-mode).
 # auto = classifier runs low-risk tool calls, blocks the rest; unattended-safe.
 # bypassPermissions shows a confirmation dialog on startup that the dispatcher
@@ -91,6 +101,43 @@ model = ""
 model_choices = ["sonnet", "opus", "fable"]
 worktree = true
 worktree_root = "~/dev/worktrees"
+
+[agents.codex]
+# OpenAI Codex CLI. collie launches it non-interactively safe: no approval
+# prompts (-a never), workspace-write sandbox with network on, the update
+# check off, and its hooks wired back into collie.
+model = ""                   # "" = codex's own default (no -m flag)
+model_choices = []           # what the new-task form offers after "(default)"
+args = []                    # extra native flags, appended last
+
+[agents.pi]
+# Pi (pi.dev). No approvals and no sandbox — it runs what it decides to run,
+# with your full environment. collie launches it with --no-approve (project
+# files are not trusted) and a per-task extension that reports back to
+# collie. Models are "provider/id".
+model = ""                   # "" = pi's own default (no --model flag)
+model_choices = []
+args = []
+
+[agents.hermes]
+# Hermes Agent (Nous Research). Each task gets its own HERMES_HOME under
+# runs/<id>/ (linking your ~/.hermes .env and auth.json) because hermes runs
+# tools and hooks in a gateway daemon per home that keeps the env of whichever
+# launch started it. The model comes from your ~/.hermes/config.yaml unless
+# set here or on the task.
+model = ""                   # "" = your hermes config's model (no -m flag)
+model_choices = []
+args = []
+
+[agents.agy]
+# Google Antigravity CLI, run under --mode auto with a per-task settings file
+# that trusts the checkout and grants only what the task needs. agy takes no
+# per-session hooks, so collie follows it through herdr's pane status instead.
+model = ""                   # "" = agy's own default (no --model flag)
+model_choices = []
+args = []
+# Hosts agy's sandbox may reach; everything else is refused.
+allow_hosts = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "registry.npmjs.org"]
 
 [worktree]
 # Branch a task's worktree forks from. "" = the remote's default branch (what
@@ -199,11 +246,24 @@ export const DEFAULT_CONFIG: Config = {
     roots: [],
   },
   defaults: {
+    agent: "claude",
+    agentChoices: ["claude", "codex", "agy", "pi", "hermes"],
     permissionMode: "auto",
     model: "",
     modelChoices: ["sonnet", "opus", "fable"],
     worktree: true,
     worktreeRoot: expandTilde("~/dev/worktrees"),
+  },
+  agents: {
+    codex: { model: "", modelChoices: [], args: [] },
+    pi: { model: "", modelChoices: [], args: [] },
+    hermes: { model: "", modelChoices: [], args: [] },
+    agy: {
+      model: "",
+      modelChoices: [],
+      args: [],
+      allowHosts: ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "registry.npmjs.org"],
+    },
   },
   done: {
     close: false,
@@ -244,6 +304,8 @@ const ASSIGNEES = ["me", "any"] as const;
 export const PERMISSION_MODES: PermissionMode[] = [
   "auto", "acceptEdits", "plan", "manual", "dontAsk", "bypassPermissions", "default",
 ];
+/** Every agent CLI a task can run on — herdr `agent.start` kinds. */
+export const AGENT_KINDS: AgentKind[] = ["claude", "codex", "agy", "pi", "hermes"];
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function fail(msg: string): never {
@@ -294,6 +356,20 @@ function get(raw: Record<string, unknown>, dotted: string): unknown {
   return cur;
 }
 
+function strList(v: unknown, name: string): string[] {
+  if (!Array.isArray(v)) fail(`${name} must be an array of strings`);
+  return v.map((s, i) => str(s, `${name}[${i}]`));
+}
+
+/** Like defaults.model_choices: trimmed, and an empty entry is a typo, not a choice. */
+function choiceList(v: unknown, name: string): string[] {
+  return strList(v, name).map((m, i) => {
+    const t = m.trim();
+    if (t.length === 0) fail(`${name}[${i}] must not be empty`);
+    return t;
+  });
+}
+
 /** Parse + validate a TOML string into Config. Missing keys fall back to defaults. */
 export function parseConfig(toml: string): Config {
   let raw: Record<string, unknown>;
@@ -307,6 +383,16 @@ export function parseConfig(toml: string): Config {
   const pick = <T>(dotted: string, fallback: T, check: (v: unknown) => T): T => {
     const v = get(raw, dotted);
     return v === undefined ? fallback : check(v);
+  };
+
+  const agentSettings = (kind: Exclude<AgentKind, "claude">): AgentSettings => {
+    const def = d.agents[kind];
+    return {
+      // "" is meaningful: no model flag at all
+      model: pick(`agents.${kind}.model`, def.model, (v) => optStr(v, `agents.${kind}.model`)),
+      modelChoices: pick(`agents.${kind}.model_choices`, def.modelChoices, (v) => choiceList(v, `agents.${kind}.model_choices`)),
+      args: pick(`agents.${kind}.args`, def.args, (v) => strList(v, `agents.${kind}.args`)),
+    };
   };
 
   const windowsRaw = get(raw, "schedule.windows");
@@ -383,6 +469,12 @@ export function parseConfig(toml: string): Config {
       }),
     },
     defaults: {
+      agent: pick("defaults.agent", d.defaults.agent, (v) => oneOf(v, "defaults.agent", AGENT_KINDS)),
+      agentChoices: pick("defaults.agent_choices", d.defaults.agentChoices, (v) => {
+        const kinds = strList(v, "defaults.agent_choices").map((k, i) => oneOf(k, `defaults.agent_choices[${i}]`, AGENT_KINDS));
+        if (kinds.length === 0) fail("defaults.agent_choices must name at least one agent");
+        return [...new Set(kinds)];
+      }),
       permissionMode: pick("defaults.permission_mode", d.defaults.permissionMode, (v) => oneOf(v, "defaults.permission_mode", PERMISSION_MODES)),
       // "" is meaningful here: it means "pass no --model at all"
       model: pick("defaults.model", d.defaults.model, (v) => optStr(v, "defaults.model")),
@@ -399,6 +491,15 @@ export function parseConfig(toml: string): Config {
         return v;
       }),
       worktreeRoot: expandTilde(pick("defaults.worktree_root", d.defaults.worktreeRoot, (v) => str(v, "defaults.worktree_root"))),
+    },
+    agents: {
+      codex: agentSettings("codex"),
+      pi: agentSettings("pi"),
+      hermes: agentSettings("hermes"),
+      agy: {
+        ...agentSettings("agy"),
+        allowHosts: pick("agents.agy.allow_hosts", d.agents.agy.allowHosts, (v) => strList(v, "agents.agy.allow_hosts")),
+      },
     },
     done: {
       close: pick("done.close", d.done.close, (v) => {

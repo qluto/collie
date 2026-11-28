@@ -21,9 +21,11 @@ export function Detail(props: { task: Task; columns?: number; rows?: number }): 
     ["repo", narrow ? task.repo.split("/").at(-1) : task.repo],
     ["priority", String(task.priority)],
     ["size", task.size],
+    ["agent", task.agent],
     ["model", task.model ?? "default"],
     ["worktree", task.worktree ? task.branch ?? "yes" : "no"],
-    ["permission", task.permissionMode],
+    // claude's --permission-mode; the other agents' launch ignores it
+    ["permission", task.agent === "claude" ? task.permissionMode : undefined],
     ["attempts", `${task.attempts}/${task.maxAttempts}`],
     ["pane", task.run?.paneId],
     ["pr", task.run?.prNumber ? `#${task.run.prNumber}${task.run.prUrl ? ` ${task.run.prUrl}` : ""}` : undefined],
@@ -77,7 +79,7 @@ export function Detail(props: { task: Task; columns?: number; rows?: number }): 
       <Text dimColor>
         {truncateToWidth(
           `Esc back · e edit${task.run?.paneId ? " · g jump · y copy" : ""}`
-          + (task.run?.sessionId ? " · o resume session" : ""),
+          + (task.run?.sessionId ? " · o reopen agent session" : ""),
           width,
         )}
       </Text>

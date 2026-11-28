@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { repoProblem } from "@collie/core";
-import type { TaskSize } from "@collie/core";
+import { AGENT_KINDS, repoProblem } from "@collie/core";
+import type { AgentKind, TaskSize } from "@collie/core";
 import { JpTextInput } from "../jpTextInput.tsx";
 
 const MAX_VISIBLE_CANDIDATES = 8;
@@ -17,7 +17,8 @@ export interface NewTaskDraft {
   repo: string;
   title: string;
   size: TaskSize;
-  /** undefined = whatever config (or claude itself) defaults to */
+  agent: AgentKind;
+  /** undefined = whatever config (or the agent itself) defaults to */
   model?: string;
   /** true = dispatch on the next tick, past the schedule window (Task.startNow) */
   startNow: boolean;
@@ -28,7 +29,9 @@ const SIZES: TaskSize[] = ["S", "M", "L"];
 const STARTS = ["in window", "now"];
 
 /**
- * Five-question capture: where, what, how big, on which model, when. Everything else (worktree,
+ * Six-question capture: where, what, how big, which agent, on which model,
+ * when. The agent row sits BELOW title on purpose: REPO_ROW/TITLE_ROW are
+ * hardware-cursor geometry, and nothing may be added above them. Everything else (worktree,
  * permission mode, priority) is a config default — a toss-in must cost under
  * ten seconds. On submit the parent opens $EDITOR for the prompt body and
  * creates the task, already queued.
@@ -38,21 +41,38 @@ export function NewTaskForm(props: {
   knownRepos: string[];
   /** injectable so the view can be rendered without touching a filesystem */
   checkRepo?: (repo: string) => string | null;
-  /** offered after "(default)"; config's defaults.model_choices */
-  modelChoices?: string[];
+  /** agent preselected; config's defaults.agent */
+  defaultAgent?: AgentKind;
+  /**
+   * The agent row's choices, in order (config's defaults.agent_choices). A
+   * single entry still shows the row: the human should see what will run.
+   */
+  agentChoices?: AgentKind[];
+  /** offered after "(default)", per agent (core's modelChoicesByAgent) */
+  modelChoices?: Partial<Record<AgentKind, string[]>>;
   onSubmit: (draft: NewTaskDraft) => void;
   onCancel: () => void;
 }): React.JSX.Element {
-  // 0 repo, 1 title, 2 size, 3 model, 4 start
+  // 0 repo, 1 title, 2 size, 3 agent, 4 model, 5 start
   const [step, setStep] = useState(0);
   const [repo, setRepo] = useState("");
   const [repoSel, setRepoSel] = useState(0); // index into candidates; -1 = free text
   const [title, setTitle] = useState("");
   const [sizeIdx, setSizeIdx] = useState(1);
-  // index 0 is "(default)" — no --model flag, i.e. whatever config/claude picks
+  const agents = props.agentChoices?.length ? props.agentChoices : AGENT_KINDS;
+  // a default agent the choices leave out is not offered: the first choice is
+  const [agentIdx, setAgentIdx] = useState(Math.max(0, agents.indexOf(props.defaultAgent ?? "claude")));
+  // index 0 is "(default)" — no model flag, i.e. whatever config/the agent picks
   const [modelIdx, setModelIdx] = useState(0);
   const [startIdx, setStartIdx] = useState(0);
-  const models = useMemo(() => ["(default)", ...(props.modelChoices ?? [])], [props.modelChoices]);
+  const agent = agents[agentIdx]!;
+  // model names are per agent: "opus" means nothing to codex
+  const models = useMemo(() => ["(default)", ...(props.modelChoices?.[agent] ?? [])], [props.modelChoices, agent]);
+  const pickAgent = (idx: number) => {
+    if (idx === agentIdx) return;
+    setAgentIdx(idx);
+    setModelIdx(0);
+  };
 
   // typed text filters the known repos (case-insensitive substring on the
   // whole path); arrow keys move the highlight; free text stays possible
@@ -101,12 +121,18 @@ export function NewTaskForm(props: {
       return;
     }
     if (step === 3) {
-      if (key.leftArrow || input === "h") setModelIdx((i) => Math.max(0, i - 1));
-      if (key.rightArrow || input === "l") setModelIdx((i) => Math.min(models.length - 1, i + 1));
+      if (key.leftArrow || input === "h") pickAgent(Math.max(0, agentIdx - 1));
+      if (key.rightArrow || input === "l") pickAgent(Math.min(agents.length - 1, agentIdx + 1));
       if (key.return) setStep(4);
       return;
     }
     if (step === 4) {
+      if (key.leftArrow || input === "h") setModelIdx((i) => Math.max(0, i - 1));
+      if (key.rightArrow || input === "l") setModelIdx((i) => Math.min(models.length - 1, i + 1));
+      if (key.return) setStep(5);
+      return;
+    }
+    if (step === 5) {
       if (key.leftArrow || input === "h") setStartIdx(0);
       if (key.rightArrow || input === "l") setStartIdx(1);
       if (key.return) {
@@ -114,6 +140,7 @@ export function NewTaskForm(props: {
           repo: repo.trim(),
           title: title.trim(),
           size: SIZES[sizeIdx]!,
+          agent,
           model: modelIdx > 0 ? models[modelIdx] : undefined,
           startNow: startIdx === 1,
         });
@@ -187,26 +214,31 @@ export function NewTaskForm(props: {
       )}
       {step >= 3 && (
         <Text>
+          <Text dimColor>{"agent:      "}</Text>
+          {choice(agents, agentIdx)}
+        </Text>
+      )}
+      {step >= 4 && (
+        <Text>
           <Text dimColor>{"model:      "}</Text>
           {choice(models, modelIdx)}
         </Text>
       )}
-      {step >= 4 && (
+      {step >= 5 && (
         <Text>
           <Text dimColor>{"start:      "}</Text>
           {choice(STARTS, startIdx)}
         </Text>
       )}
       <Text dimColor>
-        {step === 0
-          ? "type to filter, ↑↓ to pick (↑ past top = free input), Enter to confirm"
-          : step === 1
-            ? "type + Enter"
-            : step === 2
-              ? "h/l size · Enter next"
-              : step === 3
-                ? "h/l model · Enter next"
-                : "h/l start (now skips schedule/quota) · Enter creates & opens $EDITOR"}
+        {[
+          "type to filter, ↑↓ to pick (↑ past top = free input), Enter to confirm",
+          "type + Enter",
+          "h/l size · Enter next",
+          "h/l agent · Enter next",
+          "h/l model · Enter next",
+          "h/l start (now skips schedule/quota) · Enter creates & opens $EDITOR",
+        ][step]}
         {" · Esc cancel"}
       </Text>
     </Box>

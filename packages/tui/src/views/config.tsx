@@ -13,6 +13,14 @@ interface Section {
   lines: string[];
 }
 
+const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** One non-claude agent, compact: the model it defaults to and what it is handed beyond collie's flags. */
+function agentLine(kind: string, a: Config["agents"]["codex"]): string {
+  const extra = a.args.length ? plural(a.args.length, "extra arg") : "no extra args";
+  return `${kind}: model ${a.model || "default"} · ${extra}`;
+}
+
 const M = (tokens: number): string => `${(tokens / 1e6).toFixed(0)}M`;
 
 /**
@@ -60,8 +68,24 @@ function sectionsOf(c: Config): Section[] {
     {
       label: "🌱 defaults",
       lines: [
-        `permission ${c.defaults.permissionMode} · model ${c.defaults.model || "claude default"} · worktree ${c.defaults.worktree ? "on" : "off"} · done ${c.done.close ? "closes the pane" : "leaves the pane"}`,
+        // permission and model here are claude's: they predate the other agents
+        `agent ${c.defaults.agent} · claude: permission ${c.defaults.permissionMode}, model ${c.defaults.model || "default"} · worktree ${c.defaults.worktree ? "on" : "off"} · done ${c.done.close ? "closes the pane" : "leaves the pane"}`,
         c.defaults.worktreeRoot,
+      ],
+    },
+    {
+      label: "🤖 agents",
+      lines: [
+        // what the new-task form offers; the CLI's --agent takes any of them
+        `offered: ${c.defaults.agentChoices.join(" ")}${
+          c.defaults.agentChoices.includes(c.defaults.agent)
+            ? ""
+            : ` · ${c.defaults.agent} (the default) is not offered, so the form starts on ${c.defaults.agentChoices[0]}`
+        }`,
+        agentLine("codex", c.agents.codex),
+        `${agentLine("agy", c.agents.agy)} · ${plural(c.agents.agy.allowHosts.length, "host")} reachable`,
+        agentLine("pi", c.agents.pi),
+        agentLine("hermes", c.agents.hermes),
       ],
     },
     {

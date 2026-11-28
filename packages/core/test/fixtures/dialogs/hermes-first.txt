@@ -1,0 +1,59 @@
+
+██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗
+██║  ██║██╔════╝██╔══██╗████╗ ████║██╔════╝██╔════╝      ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
+███████║█████╗  ██████╔╝██╔████╔██║█████╗  ███████╗█████╗███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║
+██╔══██║██╔══╝  ██╔══██╗██║╚██╔╝██║██╔══╝  ╚════██║╚════╝██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║
+██║  ██║███████╗██║  ██║██║ ╚═╝ ██║███████╗███████║      ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
+╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝      ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
+
+╭────────────────────────────────────────────────────────────── Hermes Agent v0.23.3 (2026.9.24) · stable · local caafe5389ae5 ───────────────────────────────────────────────────────────────╮
+│                                                                                               Available Tools                                                                               │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡀⠀⣀⣀⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               browser-use: browser_exec                                                                     │
+│  ⠀⠀⠀⠀⠀⠀⢀⣠⣴⣾⣿⣿⣇⠸⣿⣿⠇⣸⣿⣿⣷⣦⣄⡀⠀⠀⠀⠀⠀⠀                                                               clarify: clarify                                                                              │
+│  ⠀⢀⣠⣴⣶⠿⠋⣩⡿⣿⡿⠻⣿⡇⢠⡄⢸⣿⠟⢿⣿⢿⣍⠙⠿⣶⣦⣄⡀⠀                                                               code_execution: execute_code                                                                  │
+│  ⠀⠀⠉⠉⠁⠶⠟⠋⠀⠉⠀⢀⣈⣁⡈⢁⣈⣁⡀⠀⠉⠀⠙⠻⠶⠈⠉⠉⠀⠀                                                               connections: manage_connections                                                               │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⡿⠛⢁⡈⠛⢿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               delegation: delegate_task                                                                     │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠿⣿⣦⣤⣈⠁⢠⣴⣿⠿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               file: patch, read_file, search_files, write_file                                              │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠻⢿⣿⣦⡉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               image_gen: image_generate                                                                     │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢷⣦⣈⠛⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               memory: memory                                                                                │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣴⠦⠈⠙⠿⣦⡄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               (and 6 more toolsets...)                                                                      │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣤⡈⠁⢤⣿⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                                                                                                                             │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠛⠷⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               MCP Servers                                                                                   │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⠑⢶⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               blender (stdio) — configured                                                                  │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⠁⢰⡆⠈⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                                                                                                                             │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⠈⣡⠞⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               Available Skills                                                                              │
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                                                               apple: macos-computer-use                                                                     │
+│                                                                                               autonomous-ai-agents: kanban-codex-lane                                                       │
+│  gemini-4-neon · Nous Research                                                                creative: animated-html-pages, baoyu-article-illustrator, baoyu-comic, ideation, pixel-art    │
+│  /Users/me/dev/scratch/p5-wt-hermes                                                     …  devops: kanban-orchestrator, kanban-worker, sdlc-review, webhook-subscriptions                │
+│  Session: 2be9174d                                                                            email: email-inbox-triage                                                                     │
+│                                                                                               gaming: humanoid-3d-ik-and-autorig, minecraft-modpack-server, pokemon-player,                 │
+│                                                                                               scenekit-stage-shading                                                                        │
+│                                                                                               general: herdr                                                                                │
+│                                                                                               mcp: native-mcp                                                                               │
+│                                                                                               media: spotify                                                                                │
+│                                                                                               mlops: dspy, obliteratus                                                                      │
+│                                                                                               productivity: document-to-action-items, linear, meeting-action-items, microsoft-office, +2    │
+│                                                                                               more                                                                                          │
+│                                                                                               red-teaming: godmode                                                                          │
+│                                                                                               research: competitor-news-monitor, grounded-citations                                         │
+│                                                                                               software-development: debugging-hermes-tui-commands, github,                                  │
+│                                                                                               hermes-s6-container-supervision, +3 more                                                      │
+│                                                                                               web: blocked-page-recovery                                                                    │
+│                                                                                                                                                                                             │
+│                                                                                               19 tools · 37 skills · /help for commands                                                     │
+│                                                                                               ⚠ update available                                                                            │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+⚠️  Some tools disabled (missing API keys):
+   • x_search (XAI_API_KEY)
+   Run 'hermes setup tools' to configure
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ ヒント: HERMES_EPHEMERAL_SYSTEM_PROMPT は、履歴に一切保存されないシステムプロンプトを注入します。
+
+💾 curator: auto: 2 marked stale; llm: skipped (consolidation off)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ このリポジトリで最近何が変わった？
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☤ gemini-4-neon · ctx -- · [░░░░░░░░░░] -- · 6s · ⏲ 0s · …dev-projects-collie/Users/me/dev/scratch/fl-hermes-1795829160 (main)  / コマンド · @ ファイル · ! シェル

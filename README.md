@@ -1,6 +1,7 @@
 # collie 🐑🐑🐕
 
-An unattended-work box for Claude Code sessions, orchestrated through
+An unattended-work box for coding-agent sessions (Claude Code, Codex,
+Antigravity, Pi, Hermes Agent), orchestrated through
 [Herdr](https://herdr.dev) — the herder's sheepdog.
 
 Toss coding tasks in by day. A dispatcher spends your leftover token quota on
@@ -30,8 +31,34 @@ A task has two axes, and they never mean the same thing:
   window will not pick up an oversized task.
 - **`priority`** — queue order, nothing else.
 
-`model` is neither: it is passed straight through as `claude --model`, so any
-name claude accepts works. Unset means claude's own default.
+`model` is neither: it is passed straight through as the agent's model flag,
+so any name that agent accepts works. Unset means the agent's own default.
+
+### Which agent runs it
+
+A task runs on Claude Code unless it says otherwise: pick `codex` (OpenAI Codex
+CLI) or `agy` (Google Antigravity CLI) in the new-task form or with
+`collie task add --agent`, or make one of them the default with
+`[defaults] agent`. collie launches each one so that nothing waits for a human:
+codex without approval prompts inside its workspace-write sandbox (network on,
+self-update off), agy under `--mode auto` with a per-task settings file that
+trusts only the checkout and reaches only the hosts in `[agents.agy]
+allow_hosts`. Quota is per provider: running out of Claude quota does not stop
+codex or agy tasks, and a codex or agy limit pauses only that agent's tasks.
+Their models and extra flags live under `[agents.codex]` / `[agents.agy]`.
+
+[Pi](https://pi.dev/) (`pi`) and [Hermes Agent](https://hermes-agent.nousresearch.com/)
+(`hermes`) are supported too. **Neither has a sandbox**: pi has no approval
+system at all and runs whatever it decides to with your environment, and
+hermes only asks about patterns it considers dangerous. Pick them for repos
+where that is acceptable. collie reports pi's progress through a small
+per-task extension, and gives every hermes task its own `HERMES_HOME` under
+`~/.collie/runs/<id>/`, which links your `~/.hermes/.env` and `auth.json` and
+uses your `~/.hermes/config.yaml` model. Settings live under `[agents.pi]` /
+`[agents.hermes]`.
+
+`[defaults] agent_choices` sets which agents the new-task form offers, and in
+what order. `collie task add --agent` accepts any of them either way.
 
 ### Quota from the source, not from a guess
 
@@ -156,7 +183,7 @@ twice, and Linear's priority becomes queue order (Urgent first).
 
 ### Permission modes
 
-The default is `auto`, Claude Code's own default: low-risk tool calls run, the
+Claude tasks only. The default is `auto`, Claude Code's own default: low-risk tool calls run, the
 rest are blocked. `bypassPermissions` shows a startup dialog that **the
 dispatcher does not answer**, so a task using it will wedge in front of it.
 
@@ -171,7 +198,8 @@ dispatcher does not answer**, so a task using it will wedge in front of it.
 - [Herdr](https://herdr.dev) running, with its socket at
   `~/.config/herdr/herdr.sock`
 - [Bun](https://bun.sh)
-- Claude Code on `PATH`
+- Claude Code on `PATH` (plus `codex` / `agy` / `pi` / `hermes` if tasks use
+  them — `collie doctor` reports each)
 
 ### 1. Install
 
@@ -381,12 +409,12 @@ set. The second header line is always the budget forecast
 |---|---|
 | `1` `2` | Tasks / Config tab |
 | `j k` / arrows | move the cursor |
-| `n` | new task (repo → title → size → model, then `$EDITOR` for the prompt) |
+| `n` | new task (repo → title → size → agent → model → start, then `$EDITOR` for the prompt) |
 | `d` | promote review → done (done moves to the archive) |
 | `a` | answer an asking task (typed into its pane, which resumes it) |
 | `r` | retry (review / failed; resets the attempt budget) |
 | `J` | jump to the task's Herdr pane |
-| `o` | reopen the task's Claude session (`claude --resume`) |
+| `o` | reopen the task's agent session (`claude --resume`, `codex resume`, `agy --conversation`) |
 | `e` | edit the prompt (or the config) in `$EDITOR` (queued only) |
 | `[` `]` | move a queued task earlier / later in the queue |
 | `x` | delete a queued task, cancel a live one, discard a dropped branch (confirmed) |
@@ -444,7 +472,8 @@ included; untracked files only need `--force`.
 
 ```
 collie task add --repo <path> --title <t> [--size S|M|L] [--priority N]
-                [--model <name>] [--no-worktree] [--permission-mode <m>]
+                [--agent claude|codex|agy|pi|hermes] [--model <name>]
+                [--no-worktree] [--permission-mode <m>]   # permission: claude only
                 [--prompt <text>] [--now]
 collie task list [--status s1,s2] [--json]
 collie task show <id>

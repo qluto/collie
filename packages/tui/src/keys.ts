@@ -10,7 +10,7 @@ export const KEYMAP: Array<{ keys: string; action: string; context: string }> = 
   { keys: "a", action: "answer a blocked task in its pane", context: "tasks" },
   { keys: "r", action: "requeue (review/failed)", context: "tasks" },
   { keys: "J", action: "jump to the task's Herdr pane", context: "tasks" },
-  { keys: "o", action: "reopen the task's claude session (claude --resume)", context: "tasks" },
+  { keys: "o", action: "reopen the task's agent session (its own resume)", context: "tasks" },
   { keys: "s", action: "start now, past schedule/quota gates (queued)", context: "tasks" },
   { keys: "e", action: "edit prompt in $EDITOR (queued)", context: "tasks" },
   { keys: "[ ]", action: "queue order: earlier / later (queued)", context: "tasks" },
@@ -20,7 +20,7 @@ export const KEYMAP: Array<{ keys: string; action: string; context: string }> = 
   { keys: "n", action: "new task", context: "tasks" },
   { keys: "e", action: "edit config.toml in $EDITOR", context: "config" },
   { keys: "g", action: "jump to the task's Herdr pane", context: "detail" },
-  { keys: "o", action: "reopen the task's claude session", context: "detail" },
+  { keys: "o", action: "reopen the task's agent session", context: "detail" },
   { keys: "y", action: "copy pane id", context: "detail" },
   { keys: "Esc", action: "back / dismiss", context: "detail/dialogs" },
 ];

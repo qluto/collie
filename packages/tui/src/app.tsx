@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  DEFAULT_CONFIG, blockedUntil, cancelTask, computeForecast, configPath, createTask, diffSummary,
+  DEFAULT_CONFIG, blockedUntil, modelChoicesByAgent, cancelTask, computeForecast, configPath, createTask, diffSummary,
   discardTaskWork, discoverRepos, droppedTasks, forecastLine, formatClock, HerdrClient, installCommit,
   listArchived, loadConfig, markDone, modeLabel, readLimits, readUpdateCheck, refreshBranchScan, refreshLimits, resolveMode, retryTask, runsDir,
   stripPromptTemplate, taskFilePath, teardownTask, transition, updateTask,
@@ -262,7 +262,7 @@ function App(): React.JSX.Element {
   /**
    * Back into a finished task's conversation. The pane it ran in is usually
    * gone by now (adoption closes it), so this makes a new one — what survives
-   * is the session id, and `claude --resume` finds it from anywhere.
+   * is the session id, and the agent's own resume command finds it from anywhere.
    */
   const reopenSession = (task: Task) => {
     if (!task.run?.sessionId) {
@@ -313,6 +313,7 @@ function App(): React.JSX.Element {
           repo: draft.repo,
           prompt,
           size: draft.size,
+          agent: draft.agent,
           model: draft.model,
           startNow: draft.startNow,
         },
@@ -532,7 +533,9 @@ function App(): React.JSX.Element {
             const recent = [...new Set(snap.tasks.map((t) => t.repo))];
             return [...recent, ...discovered.filter((r) => !recent.includes(r))];
           })()}
-          modelChoices={config.defaults.modelChoices}
+          defaultAgent={config.defaults.agent}
+          agentChoices={config.defaults.agentChoices}
+          modelChoices={modelChoicesByAgent(config)}
           onSubmit={submitNewTask}
           onCancel={() => setOverlay({ kind: "none" })}
         />

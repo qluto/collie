@@ -5,9 +5,9 @@ import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import {
   cancelTask, createTask, findPullRequest, getTask, listTasks, retryTask, transition, updateTask,
-  expandTilde, repoProblem, stripPromptTemplate, PERMISSION_MODES,
+  expandTilde, repoProblem, stripPromptTemplate, AGENT_KINDS, PERMISSION_MODES,
   HerdrClient, herdrSocketPath, reportTaskMetadata,
-  type Task, type TaskSize, type TaskStatus, type PermissionMode,
+  type AgentKind, type Task, type TaskSize, type TaskStatus, type PermissionMode,
 } from "@collie/core";
 
 function die(msg: string): never {
@@ -35,7 +35,9 @@ function editorPrompt(initial: string): string {
 
 function fmtTask(t: Task): string {
   const wip = t.status === "running" || t.status === "blocked" ? "*" : " ";
-  return `${wip} ${t.id}  ${t.status.padEnd(8)} p${String(t.priority).padEnd(4)} ${t.size}${t.model ? ` @${t.model}` : ""} ${path.basename(t.repo).padEnd(20)} ${t.title}`;
+  // claude is the default and goes unsaid; any other agent is named
+  const agent = t.agent === "claude" ? "" : ` [${t.agent}]`;
+  return `${wip} ${t.id}  ${t.status.padEnd(8)} p${String(t.priority).padEnd(4)} ${t.size}${agent}${t.model ? ` @${t.model}` : ""} ${path.basename(t.repo).padEnd(20)} ${t.title}`;
 }
 
 export async function runTaskCommand(argv: string[]): Promise<number> {
@@ -49,6 +51,7 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
           title: { type: "string" },
           prompt: { type: "string" },
           size: { type: "string", default: "M" },
+          agent: { type: "string" },
           model: { type: "string" },
           priority: { type: "string", default: "100" },
           "no-worktree": { type: "boolean", default: false },
@@ -65,6 +68,9 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
       const repoIssue = repoProblem(repo);
       if (repoIssue) die(`repo ${repo} ${repoIssue}`);
       if (!["S", "M", "L"].includes(values.size!)) die("--size must be S|M|L");
+      if (values.agent && !AGENT_KINDS.includes(values.agent as AgentKind)) {
+        die(`--agent must be one of ${AGENT_KINDS.join("|")}`);
+      }
       if (values["permission-mode"] && !PERMISSION_MODES.includes(values["permission-mode"] as PermissionMode)) {
         die(`--permission-mode must be one of ${PERMISSION_MODES.join("|")}`);
       }
@@ -77,13 +83,14 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
         repo,
         prompt,
         size: values.size as TaskSize,
+        agent: values.agent as AgentKind | undefined,
         model: values.model?.trim() || undefined,
         priority: Number(values.priority),
         worktree: values["no-worktree"] ? false : undefined,
         permissionMode: values["permission-mode"] as PermissionMode | undefined,
         startNow: values.now,
       });
-      console.log(`created ${task.id} (${task.status}${task.startNow ? ", starting now" : ""})`);
+      console.log(`created ${task.id} (${task.status}${task.agent === "claude" ? "" : `, ${task.agent}`}${task.startNow ? ", starting now" : ""})`);
       return 0;
     }
     case "list": {

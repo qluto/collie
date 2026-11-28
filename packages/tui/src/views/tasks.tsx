@@ -89,13 +89,22 @@ function heartbeatBadge(t: Task, now: number): string {
 }
 
 /**
+ * `M @fable` for claude (the default agent goes unsaid), `M codex@gpt-5.5` or
+ * `M agy` otherwise — one token, so the line's arithmetic does not change.
+ */
+export function sizeAndRunner(t: Pick<Task, "size" | "agent" | "model">): string {
+  const agent = t.agent === "claude" ? "" : t.agent;
+  return agent || t.model ? `${t.size} ${agent}${t.model ? `@${t.model}` : ""}` : t.size;
+}
+
+/**
  * What decides when a task runs and where — the line the kanban cards carried.
  * `size` gates (it feeds the quota math), `priority` only orders the queue.
  */
 function metaLine(t: Task, now: number): string {
   return [
     `p${t.priority}`,
-    t.model ? `${t.size} @${t.model}` : t.size,
+    sizeAndRunner(t),
     t.repo.split("/").at(-1) ?? "",
     // A task nobody typed says where it came from: "why is this queued" has a
     // different answer for an imported issue than for one you tossed in.

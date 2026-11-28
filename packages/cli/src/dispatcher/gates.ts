@@ -1,8 +1,8 @@
 import {
-  applyPresence, blockedUntil, getUsage, inputIdleSeconds, limitsAllow, listTasks, modeAdmits,
-  quotaAllows, readLimits, resolveMode,
+  adapterFor, agentBlockedUntil, applyPresence, blockedUntil, getUsage, inputIdleSeconds, limitsAllow, listTasks,
+  modeAdmits, quotaAllows, readLimits, readQuotaState, resolveMode,
 } from "@collie/core";
-import type { ScheduleMode, Task } from "@collie/core";
+import type { AgentKind, QuotaState, ScheduleMode, Task } from "@collie/core";
 import type { DispatcherCtx } from "./ctx.ts";
 
 export interface TickPlan {
@@ -25,21 +25,37 @@ function otherAgentsWorking(ctx: DispatcherCtx): boolean {
   return ctx.agents.some((a) => a.agent_status === "working" && !ours.has(a.pane_id));
 }
 
+/** Why a hard stop holds a task; claude's wording predates the other agents. */
+function hardStopReason(agent: AgentKind, until: Date): string {
+  return agent === "claude"
+    ? `limit hit earlier; blocked until ${until.toLocaleString()}`
+    : `${agent} limit hit earlier; blocked until ${until.toLocaleString()}`;
+}
+
 /**
  * Compose all dispatch gates for one tick:
- * schedule mode -> presence -> blockedUntil hard stop -> WIP -> candidate -> quota math.
+ * schedule mode -> presence -> WIP -> asking -> candidates -> per-agent quota.
+ *
+ * The schedule window, presence, WIP, asking_limit and the size cap are about
+ * the HUMAN and the machine, so they hold every agent. The limit hard stop and
+ * the quota math are about one PROVIDER: Anthropic's percentages, ccusage and
+ * quota.json's blockedUntil gate claude tasks only, and a codex/agy limit hit
+ * gates only that kind — one provider running dry must not stop the night.
  */
 export function planTick(ctx: DispatcherCtx, now = new Date()): TickPlan {
   let mode = resolveMode(ctx.config.schedule, now);
+  const quota: QuotaState = readQuotaState();
 
   // A human's "start this now" outranks every policy gate — those exist to
-  // protect a human who just said otherwise. A real limit hit still stops it:
-  // the session would only scrape the same limit and be requeued.
+  // protect a human who just said otherwise. A real limit hit on the task's
+  // own provider still stops it: the session would only scrape the same limit
+  // and be requeued.
   const forced = listTasks({ status: ["queued"] }).find((t) => t.startNow && !t.run?.paneId);
   if (forced) {
-    const hardStop = blockedUntil();
+    const hardStop = agentBlockedUntil(forced.agent, quota);
     if (hardStop) {
-      return { mode, decision: `start-now ${forced.id} held: limit hit; blocked until ${hardStop.toLocaleString()}` };
+      const who = forced.agent === "claude" ? "" : `${forced.agent} `;
+      return { mode, decision: `start-now ${forced.id} held: ${who}limit hit; blocked until ${hardStop.toLocaleString()}` };
     }
     return { mode, task: forced, decision: `dispatching ${forced.id} (start-now requested)` };
   }
@@ -59,9 +75,13 @@ export function planTick(ctx: DispatcherCtx, now = new Date()): TickPlan {
     return { mode, decision: presence ?? "paused by schedule window" };
   }
 
-  const hardStop = blockedUntil();
-  if (hardStop) {
-    return { mode, decision: decide(`limit hit earlier; blocked until ${hardStop.toLocaleString()}`) };
+  const queued = listTasks({ status: ["queued"] }).filter((t) => !t.run?.paneId);
+
+  // Claude's hard stop still ends the tick early when nothing else could run —
+  // the pre-multi-agent behaviour, wording included, for a claude-only queue.
+  const hardStop = blockedUntil(quota);
+  if (hardStop && !queued.some((t) => t.agent !== "claude" && !agentBlockedUntil(t.agent, quota))) {
+    return { mode, decision: decide(hardStopReason("claude", hardStop)) };
   }
 
   // WIP is work in flight only: a task blocked on a question consumes no tokens
@@ -83,9 +103,8 @@ export function planTick(ctx: DispatcherCtx, now = new Date()): TickPlan {
   }
 
   const cap = ctx.config.quota.conservativeMaxSize;
-  const queued = listTasks({ status: ["queued"] }).filter((t) => !t.run?.paneId);
-  const candidate = queued.find((t) => modeAdmits(t, mode, cap));
-  if (!candidate) {
+  const fits = queued.filter((t) => modeAdmits(t, mode, cap));
+  if (fits.length === 0) {
     if (queued.length === 0) {
       return { mode, decision: decide(`queue empty (wip ${wip}/${ctx.config.dispatch.wipLimit})`) };
     }
@@ -95,13 +114,33 @@ export function planTick(ctx: DispatcherCtx, now = new Date()): TickPlan {
     };
   }
 
-  // Anthropic's own percentages when we have a fresh reading (refreshLimits runs
-  // at the top of the tick); ccusage's token estimate only as a fallback.
-  const limits = readLimits();
-  const verdict = limits
-    ? limitsAllow(ctx.config.quota, mode, limits, now.getTime())
-    : quotaAllows(ctx.config.quota, mode, candidate.size, getUsage());
-  if (!verdict.allow) return { mode, decision: decide(verdict.reason) };
-
-  return { mode, task: candidate, decision: decide(`dispatching ${candidate.id} (${verdict.reason})`) };
+  // Queue order, skipping what its own provider refuses. Claude's verdict is
+  // asked once, for the FIRST claude candidate (as before: a refusal is not a
+  // reason to go hunting for a smaller claude task), and only if one exists.
+  let claudeVerdict: { allow: boolean; reason: string } | undefined;
+  let firstRefusal: string | undefined;
+  for (const t of fits) {
+    const block = agentBlockedUntil(t.agent, quota);
+    if (block) {
+      firstRefusal ??= hardStopReason(t.agent, block);
+      continue;
+    }
+    if (!adapterFor(t.agent).anthropicQuota) {
+      return { mode, task: t, decision: decide(`dispatching ${t.id} (${t.agent}; claude quota not consulted)`) };
+    }
+    if (!claudeVerdict) {
+      // Anthropic's own percentages when we have a fresh reading (refreshLimits
+      // runs at the top of the tick); ccusage's token estimate only as a fallback.
+      const limits = readLimits();
+      claudeVerdict = limits
+        ? limitsAllow(ctx.config.quota, mode, limits, now.getTime())
+        : quotaAllows(ctx.config.quota, mode, t.size, getUsage());
+    }
+    if (!claudeVerdict.allow) {
+      firstRefusal ??= claudeVerdict.reason;
+      continue;
+    }
+    return { mode, task: t, decision: decide(`dispatching ${t.id} (${claudeVerdict.reason})`) };
+  }
+  return { mode, decision: decide(firstRefusal ?? "no dispatchable candidate") };
 }

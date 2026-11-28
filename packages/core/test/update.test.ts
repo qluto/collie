@@ -131,6 +131,13 @@ describe("missingConfigSections", () => {
     expect(missing).not.toContain("linear.repos");
     expect(missing).not.toContain("dispatch");
   });
+  test("a pre-multi-agent config is told about every [agents.*] table", () => {
+    // there is no bare [agents] header, so each table is named as it is written
+    const old = DEFAULT_CONFIG_TOML.replace(/\[agents\.codex\][\s\S]*?(?=\[worktree\])/, "");
+    expect(missingConfigSections(old)).toEqual(["agents.codex", "agents.pi", "agents.hermes", "agents.agy"]);
+    const half = DEFAULT_CONFIG_TOML.replace(/\[agents\.agy\][\s\S]*?(?=\[worktree\])/, "");
+    expect(missingConfigSections(half)).toEqual(["agents.agy"]);
+  });
   test("an unparseable file answers nothing (reported elsewhere)", () => {
     expect(missingConfigSections("[[[")).toEqual([]);
   });

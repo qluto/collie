@@ -99,6 +99,18 @@ export function repoRootOf(dir: string): string | null {
   return common.out.endsWith("/.git") ? common.out.slice(0, -"/.git".length) : null;
 }
 
+/**
+ * `git rev-parse --git-dir` / `--git-common-dir` for `dir`, absolute, or null.
+ * In a linked worktree the two differ: the worktree's own admin dir
+ * (.git/worktrees/<wt>, where its index and index.lock live) vs the main
+ * repo's .git — a sandboxed agent needs write access to both to commit.
+ */
+export function gitDirOf(dir: string, which: "--git-dir" | "--git-common-dir"): string | null {
+  if (!fs.existsSync(dir)) return null;
+  const res = git(dir, ["rev-parse", "--path-format=absolute", which]);
+  return res.ok && res.out ? res.out : null;
+}
+
 export interface DirtyState {
   /** Modified/staged/deleted files under version control — losing these loses work. */
   tracked: string[];

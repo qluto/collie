@@ -4,7 +4,7 @@ import { render } from "ink-testing-library";
 import { NewTaskForm, type NewTaskDraft } from "../src/views/newTask.tsx";
 
 const REPOS = ["/tmp/repo-one", "/tmp/repo-two"];
-const MODELS = ["sonnet", "opus", "fable"];
+const MODELS = { claude: ["sonnet", "opus", "fable"], codex: ["gpt-5.5"] };
 
 /**
  * The form stats the chosen path for real; these fixtures are not checkouts.
@@ -135,10 +135,13 @@ describe("NewTaskForm", () => {
     expect(rows[titleRow]!.indexOf("fix the parser")).toBe(14);
   });
 
-  test("h/l pick the size, the model, then the start, and Enter submits", async () => {
+  test("h/l pick the size, the agent, the model, then the start, and Enter submits", async () => {
     const drafts: NewTaskDraft[] = [];
     const app = await driveToSize((d) => drafts.push(d));
-    await type(app.stdin, "h", "\r"); // size S, on to the model step
+    await type(app.stdin, "h", "\r"); // size S, on to the agent step
+    expect(strip(app.lastFrame()!)).toContain("[claude]");
+    expect(strip(app.lastFrame()!)).toContain("h/l agent · Enter next");
+    await type(app.stdin, "\r"); // claude, on to the model step
     expect(strip(app.lastFrame()!)).toContain("[(default)]");
     expect(strip(app.lastFrame()!)).toContain("h/l model · Enter next");
     await type(app.stdin, "l", "l", "l", "l", "\r"); // clamps at the last choice
@@ -148,18 +151,75 @@ describe("NewTaskForm", () => {
     await type(app.stdin, "l", "l", "\r");
     app.unmount();
     expect(drafts).toEqual([
-      { repo: "/tmp/repo-two", title: "fix the parser", size: "S", model: "fable", startNow: true },
+      { repo: "/tmp/repo-two", title: "fix the parser", size: "S", agent: "claude", model: "fable", startNow: true },
     ]);
   });
 
   test("Enter straight through keeps the default size, names no model, waits for the window", async () => {
     const drafts: NewTaskDraft[] = [];
     const app = await driveToSize((d) => drafts.push(d));
-    await type(app.stdin, "\r", "\r", "\r");
+    await type(app.stdin, "\r", "\r", "\r", "\r");
     app.unmount();
     expect(drafts).toEqual([
-      { repo: "/tmp/repo-two", title: "fix the parser", size: "M", model: undefined, startNow: false },
+      { repo: "/tmp/repo-two", title: "fix the parser", size: "M", agent: "claude", model: undefined, startNow: false },
     ]);
+  });
+
+  test("the model row offers the chosen agent's models", async () => {
+    const drafts: NewTaskDraft[] = [];
+    const app = await driveToSize((d) => drafts.push(d));
+    await type(app.stdin, "\r", "l", "\r"); // size M, agent codex
+    const frame = strip(app.lastFrame()!);
+    expect(frame).toContain("[codex]");
+    expect(frame).toContain("gpt-5.5");
+    expect(frame).not.toContain("opus");
+    await type(app.stdin, "l", "\r", "\r");
+    app.unmount();
+    expect(drafts[0]).toMatchObject({ agent: "codex", model: "gpt-5.5" });
+
+  });
+
+  test("config's defaults.agent is preselected; an agent with no choices offers only (default)", async () => {
+    const reset = render(
+      <NewTaskForm knownRepos={REPOS} checkRepo={ok} modelChoices={MODELS} defaultAgent="agy" onSubmit={() => {}} onCancel={() => {}} />,
+    );
+    await type(reset.stdin, "two", "\r", "t", "\r", "\r");
+    let frame = strip(reset.lastFrame()!);
+    expect(frame).toContain("[agy]"); // config's defaults.agent preselected
+    await type(reset.stdin, "\r");
+    frame = strip(reset.lastFrame()!);
+    reset.unmount();
+    expect(frame).toContain("model:      [(default)]"); // agy has no choices configured
+  });
+
+  test("agent_choices decides which agents the row offers, in that order", async () => {
+    const drafts: NewTaskDraft[] = [];
+    const app = render(
+      <NewTaskForm
+        knownRepos={REPOS} checkRepo={ok} agentChoices={["hermes", "pi"]} defaultAgent="claude"
+        onSubmit={(d) => drafts.push(d)} onCancel={() => {}}
+      />,
+    );
+    await type(app.stdin, "two", "\r", "t", "\r", "\r");
+    const frame = strip(app.lastFrame()!);
+    // claude is not offered, so the first choice is preselected
+    expect(frame).toContain("agent:      [hermes]  pi ");
+    expect(frame).not.toContain("claude");
+    await type(app.stdin, "l", "\r", "\r", "\r");
+    app.unmount();
+    expect(drafts[0]?.agent).toBe("pi");
+  });
+
+  test("a single choice still shows the row, and the repo/title rows do not move", async () => {
+    const app = render(
+      <NewTaskForm knownRepos={REPOS} checkRepo={ok} agentChoices={["pi"]} onSubmit={() => {}} onCancel={() => {}} />,
+    );
+    await type(app.stdin, "two", "\r", "fix the parser", "\r", "\r");
+    const rows = lines(app.lastFrame()!);
+    app.unmount();
+    expect(rows.some((l) => l.includes("agent:      [pi]"))).toBe(true);
+    expect(rows.findIndex((l) => l.includes("repo:"))).toBe(2);
+    expect(rows.findIndex((l) => l.includes("title:"))).toBe(3);
   });
 
   test("Esc cancels", async () => {

@@ -1,11 +1,22 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  HerdrError, announceStart, getTask, headCommit, reportTaskMetadata, taskLabel, resolveWorktreeBase,
-  runPostCreate, runsDir, transition, updateTask, worktreeSettingsFor,
+  HerdrError, PROMPT_SETTLE_MS, adapterFor, announceStart, getTask, gitDirOf, headCommit, hubHome, installRoot,
+  readHermesUserState, reportTaskMetadata, resolveDialog, taskLabel, resolveWorktreeBase, runPostCreate, runsDir,
+  transition, updateTask, worktreeSettingsFor,
 } from "@collie/core";
-import type { Task } from "@collie/core";
+import type { Config, DialogRule, LaunchPlan, Task } from "@collie/core";
 import { log, trackPane, untrackPane, type DispatcherCtx } from "./ctx.ts";
-import { pointerPrompt, settingsPath, writeRunArtifacts } from "./artifacts.ts";
+import { cliEntry, pointerPrompt, writeRunArtifacts } from "./artifacts.ts";
+
+/**
+ * agent.start refusals that mean "this shell is not ready YET". agent_pane_busy:
+ * the login shell has not reached its prompt. agent_start_input_failed: herdr
+ * types the launch command into the shell, and until zsh's line editor is up
+ * the tty is canonical with a 1024-byte line limit — a long line is refused
+ * outright (live, codex 2026-11-28). Both clear once the shell settles.
+ */
+export const START_RETRYABLE = new Set(["agent_pane_busy", "agent_start_input_failed"]);
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -207,17 +218,208 @@ async function ensureWorktree(ctx: DispatcherCtx, task: Task): Promise<WorktreeR
 }
 
 /**
- * The claude flags a task launches with. `claudeArgs` stays LAST so an explicit
- * flag can still override what the task's own fields asked for; an unset model
- * passes no flag at all, which is how claude picks its own default.
+ * How the task's agent is launched in `cwd`. The adapter is pure; the paths it
+ * needs — the git dirs above all, which only exist once the worktree does —
+ * are resolved here, which is why this runs after the worktree and before the
+ * pane: a pane is born with its env, and agy's comes from the plan.
  */
-export function claudeArgsFor(task: Task): string[] {
-  return [
-    "--settings", settingsPath(task.id),
-    "--permission-mode", task.permissionMode,
-    ...(task.model ? ["--model", task.model] : []),
-    ...task.claudeArgs,
-  ];
+/** The vars that identify a task to everything its session runs. */
+export function collieEnvFor(task: Task): Record<string, string> {
+  return {
+    COLLIE_TASK_ID: task.id,
+    ...(process.env.COLLIE_HOME ? { COLLIE_HOME: process.env.COLLIE_HOME } : {}),
+  };
+}
+
+export function launchFor(task: Task, cwd: string, config: Config): LaunchPlan {
+  return adapterFor(task.agent).launch({
+    task,
+    cwd,
+    collieHome: hubHome(),
+    installRoot: installRoot(),
+    bunPath: process.execPath,
+    cliEntry: cliEntry(),
+    runDir: runsDir(task.id),
+    repoGitCommonDir: gitDirOf(task.repo, "--git-common-dir"),
+    gitDir: gitDirOf(cwd, "--git-dir"),
+    config,
+    collieEnv: collieEnvFor(task),
+    ...(task.agent === "hermes" ? { hermesUser: readHermesUserState() } : {}),
+  });
+}
+
+/**
+ * Put a launch plan's files and symlinks on disk. A retry rewrites them: the
+ * same runs/<id> is reused, and a link from the previous attempt is replaced
+ * (only a link or a file — never a directory someone put there).
+ */
+export function writeLaunchFiles(plan: LaunchPlan): void {
+  for (const f of plan.files) {
+    fs.mkdirSync(path.dirname(f.path), { recursive: true });
+    fs.writeFileSync(f.path, f.content);
+    if (f.mode !== undefined) fs.chmodSync(f.path, f.mode); // writeFileSync's mode only applies to a new file
+  }
+  for (const l of plan.links ?? []) {
+    fs.mkdirSync(path.dirname(l.path), { recursive: true });
+    try {
+      const st = fs.lstatSync(l.path);
+      if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(l.path);
+    } catch {
+      // nothing there yet
+    }
+    fs.symlinkSync(l.target, l.path);
+  }
+}
+
+/** Waits in the prompt phase; mutable so tests need not sit through them. */
+export const dispatchTiming = {
+  /** after interactive_ready, unless the adapter says otherwise */
+  settleMs: PROMPT_SETTLE_MS,
+  /** after answering a dialog, before looking again */
+  dialogMs: 2000,
+  /** how long a submitted prompt has to show up */
+  verifyMs: 10_000,
+  verifyPollMs: 1000,
+  /** a prompt seen on screen must still be there this much later */
+  confirmMs: 4000,
+  /** multiplies an adapter's own promptSettleMs (tests shrink it) */
+  adapterSettleScale: 1,
+};
+
+async function readScreen(
+  ctx: DispatcherCtx,
+  paneId: string,
+  source: "visible" | "recent" = "visible",
+  lines = 60,
+): Promise<string> {
+  try {
+    return extractText(await ctx.herdr.request<Record<string, unknown>>("pane.read", {
+      pane_id: paneId, source, lines,
+    }));
+  } catch {
+    return "";
+  }
+}
+
+/** Answer whatever known dialog is on screen now; a few rounds, for dialogs that chain. */
+async function answerLateDialogs(
+  ctx: DispatcherCtx,
+  taskId: string,
+  paneId: string,
+  rules: DialogRule[],
+): Promise<void> {
+  for (let round = 0; round < 3; round++) {
+    const dialog = resolveDialog(await readScreen(ctx, paneId), rules);
+    if (!dialog) return;
+    log(ctx, `task ${taskId}: confirming ${dialog.rule.name} dialog after ready in ${paneId} (${dialog.keys.join(" ")})`);
+    await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: dialog.keys });
+    await sleep(dispatchTiming.dialogMs);
+  }
+}
+
+/**
+ * One atomic submit: agent.prompt sends the text AND the encoded Enter,
+ * honouring the pane's live bracketed-paste mode. Retried only for
+ * agent_not_ready — the registration can lag the readiness flag by a beat, and
+ * every other error means this pane is not going to take a prompt.
+ */
+async function submitPrompt(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await ctx.herdr.request("agent.prompt", { target: paneId, text: pointerPrompt(taskId) });
+      return true;
+    } catch (err) {
+      log(ctx, `task ${taskId}: agent.prompt attempt ${attempt + 1} failed: ${(err as Error).message}`);
+      if ((err as HerdrError).code !== "agent_not_ready") return false;
+      await sleep(1500);
+    }
+  }
+  return false;
+}
+
+/** Non-empty lines at the bottom of a screen that count as the agent's input area. */
+export const INPUT_REGION_LINES = 8;
+
+/**
+ * Is the LAST occurrence of `needle` (matched whitespace-stripped, since pane
+ * text hard-wraps) inside the bottom INPUT_REGION_LINES non-empty lines — i.e.
+ * text still sitting in the input box? In a submitted transcript the agent's
+ * own output follows the user message, pushing it up out of that region.
+ */
+export function needleInInput(screen: string, needle: string, bottomLines = INPUT_REGION_LINES): boolean {
+  const lines = screen.split("\n").map((l) => l.replace(/\s+/g, "")).filter(Boolean);
+  // where each line starts in the concatenation, to map a match back to a line
+  const starts: number[] = [];
+  let joined = "";
+  for (const l of lines) {
+    starts.push(joined.length);
+    joined += l;
+  }
+  const at = joined.lastIndexOf(needle);
+  if (at < 0) return false;
+  let line = 0;
+  while (line + 1 < starts.length && starts[line + 1]! <= at) line++;
+  return line >= lines.length - bottomLines;
+}
+
+/**
+ * Did the agent take the prompt? Evidence is either herdr reading the agent
+ * `working`, or the prompt's own text on screen — compared
+ * whitespace-stripped, since pane text hard-wraps. `<id>/prompt.md` is what is
+ * looked for: the task id alone is in a worktree's path, which banners print.
+ *
+ * A screen match must PERSIST: hermes showed the pointer text and then wiped
+ * it during its late init, leaving only the input placeholder (live) — an
+ * instant match passed a prompt that was never run. So the text is looked for
+ * again `confirmMs` later in the pane's RECENT history (deep enough that a
+ * transcript cannot scroll the user message away that fast); gone = not
+ * taken. Text left sitting unsubmitted in the input persists and counts, on
+ * purpose: resending onto it would type the task a second time — instead it
+ * gets one bare Enter (see needleInInput).
+ * (`working` is no evidence at all for hermes — herdr 0.9.5 reads it idle
+ * while it works — but it costs nothing where it is true.)
+ */
+export async function promptTaken(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<boolean> {
+  const needle = `${taskId}/prompt.md`;
+  const onScreen = (text: string) => text.replace(/\s+/g, "").includes(needle);
+  // working only: `done` is idle in a tab nobody has focused (a pane made with
+  // focus:false can read it from boot) and `blocked` is what a startup dialog
+  // reads — neither says the prompt arrived
+  const isWorking = async () => {
+    try {
+      const res = await ctx.herdr.request<Record<string, unknown>>("agent.get", { target: paneId });
+      return ((res.agent ?? res) as { agent_status?: string }).agent_status === "working";
+    } catch {
+      return false; // unreadable this round
+    }
+  };
+  const until = Date.now() + dispatchTiming.verifyMs;
+  for (;;) {
+    if (await isWorking()) return true;
+    if (onScreen(await readScreen(ctx, paneId))) {
+      await sleep(dispatchTiming.confirmMs);
+      if (await isWorking()) return true;
+      if (!onScreen(await readScreen(ctx, paneId, "recent", 400))) return false; // wiped: resend
+      // Still there — but hermes has also left it sitting UNSUBMITTED in its
+      // input (paste landed, Enter swallowed; live). The remedy is a bare
+      // Enter, never a re-type: Enter on an already-submitted, empty input is
+      // harmless, a second agent.prompt is a second task.
+      if (needleInInput(await readScreen(ctx, paneId), needle)) {
+        log(ctx, `task ${taskId}: prompt still in the input of ${paneId}; pressing Enter`);
+        await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: ["Enter"] });
+        await sleep(dispatchTiming.confirmMs);
+        // Inconclusive, not a failure: a message just submitted also sits at
+        // the bottom until the agent's first output lands below it (live:
+        // hermes logged this and went on to complete the task).
+        if (!(await isWorking()) && needleInInput(await readScreen(ctx, paneId), needle)) {
+          log(ctx, `task ${taskId}: no output below the prompt yet after Enter; the idle watchdog covers a stuck input`);
+        }
+      }
+      return true;
+    }
+    if (Date.now() >= until) return false;
+    await sleep(dispatchTiming.verifyPollMs);
+  }
 }
 
 /**
@@ -227,22 +429,19 @@ export function claudeArgsFor(task: Task): string[] {
  * reconcile via the session-start hook's paneId write).
  */
 export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void> {
-  log(ctx, `dispatching ${task.id} "${task.title}" -> ${task.repo}`);
+  log(ctx, `dispatching ${task.id} "${task.title}" -> ${task.repo}${task.agent === "claude" ? "" : ` (${task.agent})`}`);
   writeRunArtifacts(task);
 
+  const adapter = adapterFor(task.agent);
   let cwd = task.repo;
-  const env: Record<string, string> = {
-    COLLIE_TASK_ID: task.id,
-    ...(process.env.COLLIE_HOME ? { COLLIE_HOME: process.env.COLLIE_HOME } : {}),
-  };
-
-  let target: SpawnTarget;
+  let wt: WorktreeResult | undefined;
   if (task.worktree) {
-    const wt = await ensureWorktree(ctx, task);
-    if ("error" in wt) {
-      requeueOrFail(ctx, task.id, wt.error);
+    const res = await ensureWorktree(ctx, task);
+    if ("error" in res) {
+      requeueOrFail(ctx, task.id, res.error);
       return;
     }
+    wt = res;
     cwd = wt.path;
 
     // Before the agent, never after: a session started on a checkout missing
@@ -266,14 +465,29 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
       requeueOrFail(ctx, task.id, hook.reason ?? "post_create failed");
       return;
     }
-
-    // worktree.create takes neither cwd nor env for its shell, so its root pane
-    // can never be the task's pane — a tab of our own gets both.
-    target = { workspaceId: wt.workspaceId, ownedRootPaneId: wt.rootPaneId };
     log(ctx, `task ${task.id}: worktree ${cwd} (workspace ${wt.workspaceId})`);
-  } else {
-    target = await resolveWorkspace(ctx, cwd, env);
   }
+
+  let plan: LaunchPlan;
+  try {
+    plan = launchFor(task, cwd, ctx.config);
+    writeLaunchFiles(plan);
+  } catch (err) {
+    if (wt?.rootPaneId) await closeHalfSpawnedPane(ctx, task.id, wt.rootPaneId);
+    requeueOrFail(ctx, task.id, `launch_failed: ${(err as Error).message}`);
+    return;
+  }
+  // collie's own identity vars last: an adapter must not be able to rename the task
+  const env: Record<string, string> = {
+    ...plan.env,
+    ...collieEnvFor(task),
+  };
+
+  // worktree.create takes neither cwd nor env for its shell, so its root pane
+  // can never be the task's pane — a tab of our own gets both.
+  const target: SpawnTarget = wt
+    ? { workspaceId: wt.workspaceId, ownedRootPaneId: wt.rootPaneId }
+    : await resolveWorkspace(ctx, cwd, env);
   const workspaceId = target.workspaceId;
 
   let paneId: string;
@@ -295,7 +509,7 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
 
   const tracker = trackPane(ctx, task.id, paneId);
 
-  // agent.start launches claude in that pane and returns only once herdr sees
+  // agent.start launches the agent in that pane and returns only once herdr sees
   // it interactive, so the old poll-for-idle loop is gone — but the readiness
   // it waits for is exactly what the folder-trust dialog withholds, hence the
   // concurrent watcher.
@@ -305,10 +519,10 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
     try {
       await ctx.herdr.request("agent.start", {
         name: task.id, // names must be unique among live agents and match [a-z][a-z0-9_-]{0,31}; labels carry the title
-        kind: "claude",
+        kind: adapter.herdrKind,
         pane_id: paneId,
-        // native claude flags: 0.8.0 launches the agent itself, argv is gone
-        args: claudeArgsFor(task),
+        // native agent flags: 0.8.0 launches the agent itself, argv is gone
+        args: plan.args,
         timeout_ms: readyMs,
       }, { timeoutMs: readyMs + 15_000 });
       break;
@@ -316,7 +530,7 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
       // A pane counts as "an available shell" only once its login shell has
       // reached its prompt — a fat zshrc takes a beat, and agent.start refuses
       // with agent_pane_busy until then. Retry instead of guessing a delay.
-      if ((err as HerdrError).code === "agent_pane_busy" && Date.now() < deadline && !tracker.exited) {
+      if (START_RETRYABLE.has((err as HerdrError).code) && Date.now() < deadline && !tracker.exited) {
         await sleep(1000);
         continue;
       }
@@ -330,13 +544,17 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
   // still ours to establish. Readiness is `interactive_ready` on an agent
   // record carrying OUR name — that is exactly what agent.prompt demands
   // ("not an active named agent" otherwise). Never `agent_status`: it is
-  // screen-scraped, and a pane whose shell is merely idle reads idle too. The
-  // folder-trust dialog is answered here: queueing a task for a repo IS the
-  // trust decision.
+  // screen-scraped, and a pane whose shell is merely idle reads idle too.
+  // Startup dialogs are answered here, and only the ones the adapter knows
+  // (folder trust: queueing a task for a repo IS the trust decision). The
+  // resolver places the cursor itself — a blind Enter on claude 2.1.332's
+  // trust dialog picks "No, exit" — and an unrecognised dialog is left alone
+  // to time out rather than guessed at.
   let ready = false;
+  let screen = "";
   while (Date.now() < deadline && !tracker.exited) {
     let info: { name?: string; interactive_ready?: boolean } = {};
-    let screen = "";
+    screen = "";
     try {
       const res = await ctx.herdr.request<Record<string, unknown>>("agent.get", { target: paneId });
       info = (res.agent ?? res) as typeof info;
@@ -347,9 +565,10 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
     } catch {
       // not detected / not readable yet
     }
-    if (/Yes, I trust this folder/.test(screen)) {
-      log(ctx, `task ${task.id}: confirming folder-trust dialog in ${paneId}`);
-      await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: ["Enter"] });
+    const dialog = resolveDialog(screen, adapter.dialogs);
+    if (dialog) {
+      log(ctx, `task ${task.id}: confirming ${dialog.rule.name} dialog in ${paneId} (${dialog.keys.join(" ")})`);
+      await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: dialog.keys });
     } else if (info.name === task.id && info.interactive_ready === true) {
       ready = true;
       break;
@@ -357,33 +576,51 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
     await sleep(2000);
   }
   if (!ready) {
+    // The last screen is the only record of WHY — most often a dialog no rule
+    // knows. Kept for the morning; the pane itself is about to be closed.
+    try {
+      fs.writeFileSync(path.join(runsDir(task.id), "spawn-screen.txt"), screen);
+    } catch {
+      // diagnostics only
+    }
     await closeHalfSpawnedPane(ctx, task.id, paneId);
     requeueOrFail(ctx, task.id, "spawn_timeout");
     return;
   }
-  // Give claude's input box a beat to accept text after detection.
-  await sleep(1500);
+  // Give the agent's input box a beat to accept text after detection — per
+  // adapter, since hermes reports ready well before its input takes text.
+  await sleep(
+    adapter.promptSettleMs !== undefined
+      ? adapter.promptSettleMs * dispatchTiming.adapterSettleScale
+      : dispatchTiming.settleMs,
+  );
+  // pi and hermes report interactive_ready WHILE a blocking dialog is still up
+  // (live), so the readiness loop's dialog pass is not the last word.
+  await answerLateDialogs(ctx, task.id, paneId, adapter.dialogs);
 
-  // One atomic submit: agent.prompt sends the text AND the encoded Enter,
-  // honouring the pane's live bracketed-paste mode, so the send → read back →
-  // press Enter dance (and its whitespace-stripped echo check) is gone. Retried
-  // only for agent_not_ready — the registration can lag the readiness flag by a
-  // beat, and every other error means this pane is not going to take a prompt.
-  let injected = false;
-  for (let attempt = 0; attempt < 3 && !injected; attempt++) {
-    try {
-      await ctx.herdr.request("agent.prompt", { target: paneId, text: pointerPrompt(task.id) });
-      injected = true;
-    } catch (err) {
-      log(ctx, `task ${task.id}: agent.prompt attempt ${attempt + 1} failed: ${(err as Error).message}`);
-      if ((err as HerdrError).code !== "agent_not_ready") break;
-      await sleep(1500);
-    }
-  }
-  if (!injected) {
+  // agent.prompt answering `agent_prompted` is not proof: hermes swallowed a
+  // first prompt that herdr reported submitted, leaving an idle session with
+  // the placeholder still in its input (live). So the prompt must show up —
+  // once more if not, and never a third time: a resend onto a prompt that WAS
+  // taken would hand the agent the task twice.
+  if (!(await submitPrompt(ctx, task.id, paneId))) {
     await closeHalfSpawnedPane(ctx, task.id, paneId);
     requeueOrFail(ctx, task.id, "inject_failed");
     return;
+  }
+  if (!(await promptTaken(ctx, task.id, paneId))) {
+    log(ctx, `task ${task.id}: no sign the prompt was taken in ${paneId}; sending it once more`);
+    await answerLateDialogs(ctx, task.id, paneId, adapter.dialogs);
+    if (!(await submitPrompt(ctx, task.id, paneId))) {
+      await closeHalfSpawnedPane(ctx, task.id, paneId);
+      requeueOrFail(ctx, task.id, "inject_failed");
+      return;
+    }
+    if (!(await promptTaken(ctx, task.id, paneId))) {
+      // Not a failure we can act on without risking a double task: the idle
+      // watchdog routes a session that never started to review.
+      log(ctx, `task ${task.id}: still no sign of the prompt after resending; leaving it to the watchdog`);
+    }
   }
 
   // The fresh checkout's HEAD is the branch's fork point. Recorded now because
