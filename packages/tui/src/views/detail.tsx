@@ -1,3 +1,4 @@
+/** @jsxRuntime classic */
 import React from "react";
 import { Box, Text } from "ink";
 import { tailEvents } from "@collie/core";

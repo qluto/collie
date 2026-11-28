@@ -13,9 +13,11 @@ import { runUpdateCommand } from "./commands/update.ts";
  * means development — whose reconciler records a performance.measure() per
  * component render for the DevTools track and never clears them (a TUI left
  * open for days grew past 6GiB). Setting it this late only works because JSX
- * is the classic runtime (tsconfig `"jsx": "react"`): Bun fixes the automatic
- * runtime's jsx/jsxDEV choice at process start, and the production
- * jsx-dev-runtime exports no jsxDEV. An explicit NODE_ENV still wins.
+ * is the classic runtime — the per-file `@jsxRuntime classic` pragma, since
+ * the tsconfig's `"jsx": "react"` only applies when bun starts in the repo.
+ * Bun fixes the automatic runtime's jsx/jsxDEV choice at process start, and
+ * the production jsx-dev-runtime exports no jsxDEV. An explicit NODE_ENV
+ * still wins.
  */
 function useProductionReact(): void {
   process.env.NODE_ENV ??= "production";

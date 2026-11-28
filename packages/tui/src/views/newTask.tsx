@@ -1,3 +1,4 @@
+/** @jsxRuntime classic */
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { AGENT_KINDS, repoProblem } from "@collie/core";

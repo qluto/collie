@@ -741,5 +741,11 @@ hermes 0.23.3.
   clears them — an open TUI grew past 6GiB. The automatic runtime would break
   that: Bun picks jsx vs jsxDEV at process START, and production React exports
   no jsxDEV, so going back to `react-jsx` crashes the TUI on its first render.
+  **Every .tsx starts with `/** @jsxRuntime classic */`**, because Bun applies
+  only the tsconfig of the directory it was STARTED in: run from anywhere
+  else (a herdr popup inherits the calling pane's cwd), `"jsx": "react"` is
+  invisible, the files compile to the automatic runtime, and that same crash
+  hits `collie tui` / `collie new`. A tsconfig inside the package does not
+  help (probed); the pragma does, and `tui/test/jsx-runtime.test.ts` enforces it.
 - Comments state constraints the code can't show (wire quirks, race guards),
   not narration.

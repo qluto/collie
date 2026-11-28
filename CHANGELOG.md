@@ -7,6 +7,16 @@ heading shape.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
+### Fixed
+- `collie tui` and `collie new` crashed on their first render with
+  `jsxDEV … is not a function` when started outside the collie checkout —
+  which includes the herdr popup keybinding (`collie new --popup`), since a
+  popup inherits the cwd of the pane it was opened from. Bun only reads the
+  tsconfig of the directory it starts in, so the TUI's JSX setting was lost;
+  every TUI source file now declares it itself.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added

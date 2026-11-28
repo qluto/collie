@@ -1,3 +1,4 @@
+/** @jsxRuntime classic */
 import React, { useEffect, useRef } from "react";
 import { Text, useInput } from "ink";
 import { displayWidth, hideCursor, placeCursor } from "./cursor.ts";

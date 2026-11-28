@@ -1,3 +1,4 @@
+/** @jsxRuntime classic */
 import React, { useEffect, useMemo, useState } from "react";
 import { Box, Text, render, useApp, useInput } from "ink";
 import * as fs from "node:fs";

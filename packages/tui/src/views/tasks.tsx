@@ -1,3 +1,4 @@
+/** @jsxRuntime classic */
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { Task, TaskStatus } from "@collie/core";
