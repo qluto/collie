@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import {
   cancelTask, createTask, findPullRequest, getTask, listTasks, retryTask, transition, updateTask,
   expandTilde, repoProblem, stripPromptTemplate, AGENT_KINDS, PERMISSION_MODES,
-  HerdrClient, herdrSocketPath, reportTaskMetadata,
+  HerdrClient, herdrSocketPath, reportTaskMetadata, closeRetiredPane,
   type AgentKind, type Task, type TaskSize, type TaskStatus, type PermissionMode,
 } from "@collie/core";
 
@@ -120,7 +120,9 @@ export async function runTaskCommand(argv: string[]): Promise<number> {
       return 0;
     }
     case "retry": {
-      const next = retryTask(requireTask(rest[0]).id, { source: "cli" });
+      const t = requireTask(rest[0]);
+      await closeRetiredPane(t, new HerdrClient(herdrSocketPath()));
+      const next = retryTask(t.id, { source: "cli" });
       console.log(`${next.id} -> queued (attempts reset, 0/${next.maxAttempts})`);
       return 0;
     }

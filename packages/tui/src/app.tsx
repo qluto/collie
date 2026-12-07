@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   DEFAULT_CONFIG, blockedUntil, modelChoicesByAgent, cancelTask, computeForecast, configPath, createTask, diffSummary,
-  discardTaskWork, discoverRepos, droppedTasks, forecastLine, formatClock, HerdrClient, installCommit,
+  closeRetiredPane, discardTaskWork, discoverRepos, droppedTasks, forecastLine, formatClock, HerdrClient, installCommit,
   listArchived, loadConfig, markDone, modeLabel, readLimits, readUpdateCheck, refreshBranchScan, refreshLimits, replaceQueuedPrompt, resolveMode, retryTask, runsDir,
   stripPromptTemplate, teardownTask, transition, updateTask,
 } from "@collie/core";
@@ -450,7 +450,9 @@ function App(): React.JSX.Element {
         if (task.status === "blocked" && task.run?.paneId) setOverlay({ kind: "answer", taskId: task.id });
         else flashMsg("a answers a task blocked on a question");
       } else if (input === "r" && task && (task.status === "review" || task.status === "failed")) {
-        act(() => retryTask(task.id, { source: "tui" }));
+        // close first: retryTask forgets the pane id, and a live pane keeps the agent name taken
+        void closeRetiredPane(task, new HerdrClient(config.herdr.socketPath))
+          .then(() => act(() => retryTask(task.id, { source: "tui" })));
       } else if (input === "s" && task) {
         // The dispatcher picks it up on its next tick (≤30s) past every policy
         // gate; the TUI cannot spawn itself — it holds no dispatcher context.

@@ -7,6 +7,16 @@ heading shape.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-07
+
+### Fixed
+- A retried task could stay queued forever, start-now included. If an
+  attempt's session had already recorded its pane before the attempt failed,
+  the retry kept that dead pane on the task, and the dispatcher skips queued
+  tasks that still hold a pane. Retrying (`r` in the TUI, `collie task retry`)
+  now forgets the pane, and first closes it if it is still open — otherwise the
+  re-run would collide with the old session's agent name.
+
 ## [0.6.1] - 2026-11-28
 
 ### Fixed
