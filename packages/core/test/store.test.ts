@@ -141,6 +141,18 @@ describe("store basics", () => {
     expect(next.attempts).toBe(0);
   });
 
+  test("retryTask forgets the pane a failed attempt's session-start hook recorded", () => {
+    // gates skip queued tasks carrying a paneId — a leftover one starved the task, start-now included
+    const t = createTask({ title: "a", repo: REPO, prompt: "p" });
+    transition(t.id, "running", { paneId: "w1:p4", tabId: "w1:t2", sessionId: "s", worktreePath: "/wt" }, { source: "test" });
+    transition(t.id, "failed", { failureReason: "spawn_timeout" }, { source: "test" });
+    const next = retryTask(t.id, { source: "test" });
+    expect(next.run?.paneId).toBeUndefined();
+    expect(next.run?.tabId).toBeUndefined();
+    expect(next.run?.sessionId).toBeUndefined();
+    expect(next.run?.worktreePath).toBe("/wt");
+  });
+
   const legacyFile = (extra: string) => `---
 id: t-20260101-aaaa
 title: legacy

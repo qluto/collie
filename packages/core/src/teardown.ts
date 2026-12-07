@@ -53,6 +53,22 @@ export async function teardownTask(
 }
 
 /**
+ * Close the pane of a task about to be retried. The agent name IS the task id
+ * and herdr keeps it taken while the pane lives, so a review task retried with
+ * its idle session still up would die on `agent_name_taken` at dispatch. Must
+ * run BEFORE retryTask, which forgets the pane id. Best-effort, never throws:
+ * a pane that is already gone is the common case.
+ */
+export async function closeRetiredPane(task: Task, herdr: HerdrRequester): Promise<void> {
+  if (!task.run?.paneId) return;
+  try {
+    await herdr.request("pane.close", { pane_id: task.run.paneId });
+  } catch {
+    // already gone, or herdr down — the dispatcher's own retries cover the rest
+  }
+}
+
+/**
  * The one herdr workspace made for a checkout, if it can be told apart. herdr
  * tags every workspace sitting in a checkout with its path — one a human
  * opened there, one a reopened session made — so a path match alone is not

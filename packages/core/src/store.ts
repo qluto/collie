@@ -345,9 +345,15 @@ export function transition(
  * Human-initiated re-run: back to queued with a fresh attempt budget. Without
  * the reset, retrying a task that already exhausted its attempts hands the
  * dispatcher zero retries — the first hiccup fails it again immediately.
+ *
+ * Pane identity is cleared like any requeue: the dispatcher skips queued tasks
+ * that carry a paneId (half-spawn adoption guard), and a task that failed after
+ * its session-start hook recorded one would otherwise sit queued forever —
+ * start-now included. Closing a still-live pane is the caller's job (it needs
+ * the socket); see closeRetiredPane.
  */
 export function retryTask(id: string, opts?: { source?: string }): Task {
-  transition(id, "queued", undefined, opts);
+  transition(id, "queued", { paneId: undefined, tabId: undefined, sessionId: undefined }, opts);
   return updateTask(id, (t) => {
     t.attempts = 0;
   });
