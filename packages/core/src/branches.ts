@@ -134,9 +134,10 @@ export function discardTaskWork(task: Task): { ok: boolean; message: string } {
 }
 
 /**
- * The dropped set as whole tasks, newest first. A task whose pull request
- * merged is not dropped even though git calls its branch unmerged: that is a
- * squash or rebase merge, which leaves the branch tip out of main for good. Reads only those few archived
+ * The dropped set as whole tasks, newest first. A task already seen landing is
+ * not dropped even though git now calls its branch unmerged: a merged pull
+ * request (squash or rebase merge), or a merge the scan itself adopted before
+ * main was rebased — either way the branch tip is out of main for good. Reads only those few archived
  * files by id — the scan comes from the branch side, so nothing here walks the
  * archive, which is the one directory that grows without bound.
  */
@@ -144,6 +145,6 @@ export function droppedTasks(opts?: { maxAgeSec?: number }): Task[] {
   return refreshBranchScan(opts)
     .dropped
     .map((id) => getTask(id))
-    .filter((t): t is Task => t !== null && t.status === "done" && t.run?.prState !== "MERGED")
+    .filter((t): t is Task => t !== null && t.status === "done" && t.run?.prState !== "MERGED" && !t.run?.landedAt)
     .sort((a, b) => (b.endedAt ?? b.updatedAt).localeCompare(a.endedAt ?? a.updatedAt));
 }

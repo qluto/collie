@@ -575,7 +575,11 @@ hermes 0.23.3.
      is the default branch (`origin/HEAD`, else `gh repo view`; unknown = not
      landed). That one fact IS recorded — `run.prState` — because git cannot
      re-derive it, and `droppedTasks` reads it so a squash-merged task is not
-     shown as 🗑 Dropped.
+     shown as 🗑 Dropped. Its git-side twin is `run.landedAt`, written when the
+     scan adopts a contained branch: a later `pull --rebase` of main drops the
+     merge commit and re-hashes the work, and the tip is out of main for good
+     (seen live 2026-12-11). Only adoption records it — a branch rewritten
+     BEFORE the scan saw it contained still reads as dropped.
   Adoption also RECLAIMS the pane (`pane.close`, which takes the workspace with
   it) and clears `run.paneId` in the same transition patch — the last chance to,
   since an archived task is out of `updateTask`'s reach. The worktree is left

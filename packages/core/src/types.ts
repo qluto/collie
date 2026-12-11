@@ -63,6 +63,14 @@ export interface TaskRun {
    */
   prState?: "OPEN" | "CLOSED" | "MERGED";
   /**
+   * When the branch scan saw the branch contained in HEAD and adopted the task
+   * as done. Recorded for the same reason as prState: a later rebase of main
+   * (`pull --rebase` drops merge commits and re-hashes what they carried)
+   * leaves the old tip out of main for good, and the task would read as
+   * 🗑 Dropped work that is in fact on main.
+   */
+  landedAt?: string;
+  /**
    * When gh was last asked. Written whether or not a PR was found, so a branch
    * without one is re-checked on a slow clock instead of every tick.
    */

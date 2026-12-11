@@ -7,6 +7,15 @@ heading shape.
 
 ## [Unreleased]
 
+### Fixed
+- A task whose branch you merged could show up under 🗑 Dropped once main was
+  rebased afterwards (`git pull --rebase` drops the merge commit and re-creates
+  the work under new commit ids, so the branch no longer looks merged). collie
+  now remembers that it saw the merge when it marked the task done. Tasks
+  finished before this release are not covered: if one appears under Dropped
+  although its work is on main, `x` discards the leftover branch and loses
+  nothing.
+
 ## [0.6.2] - 2026-12-07
 
 ### Fixed

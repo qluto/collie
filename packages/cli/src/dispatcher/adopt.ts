@@ -16,7 +16,9 @@ import { log, untrackPane, type DispatcherCtx } from "./ctx.ts";
  */
 export async function adoptMerged(ctx: DispatcherCtx): Promise<void> {
   const scan = refreshBranchScan({ maxAgeSec: 0 });
-  for (const id of scan.adoptable) await adoptTask(ctx, id, "branch merged into HEAD");
+  for (const id of scan.adoptable) {
+    await adoptTask(ctx, id, "branch merged into HEAD", { landedAt: new Date().toISOString() });
+  }
 }
 
 /**
