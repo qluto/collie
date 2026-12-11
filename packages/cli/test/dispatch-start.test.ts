@@ -3,24 +3,30 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { DEFAULT_CONFIG, HerdrError, createTask, getTask, type AgentKind, type HerdrClient } from "@collie/core";
+import { DEFAULT_CONFIG, HerdrError, createTask, getTask, runsDir, type AgentKind, type HerdrClient, type Task } from "@collie/core";
 import { createCtx } from "../src/dispatcher/ctx.ts";
-import { dispatchTask, dispatchTiming, needleInInput } from "../src/dispatcher/dispatch.ts";
+import {
+  ENTER_ATTEMPTS, UNSENT_PROMPT_QUESTION, dispatchTask, dispatchTiming, needleInInput, ttyProbe,
+} from "../src/dispatcher/dispatch.ts";
 
 const REPO = fs.mkdtempSync(path.join(os.tmpdir(), "collie-start-repo-"));
 spawnSync("git", ["init", "-q"], { cwd: REPO });
 const FIXTURES = path.resolve(import.meta.dir, "..", "..", "core", "test", "fixtures", "dialogs");
 
 const saved = { ...dispatchTiming };
+const savedProbe = ttyProbe.raw;
 beforeEach(() => {
   process.env.COLLIE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "collie-start-"));
   Object.assign(dispatchTiming, {
     settleMs: 10, dialogMs: 10, verifyMs: 200, verifyPollMs: 20, confirmMs: 20, adapterSettleScale: 0.001,
+    rawTtyMs: 500, rawTtyPollMs: 10,
   });
+  ttyProbe.raw = async () => null; // never a real ps/stty against a fake pane
 });
 
 afterAll(() => {
   Object.assign(dispatchTiming, saved);
+  ttyProbe.raw = savedProbe;
   fs.rmSync(REPO, { recursive: true, force: true });
 });
 
@@ -252,6 +258,161 @@ describe("dispatch: the prompt must be seen to land", () => {
     await dispatchTask(ctx, t);
     expect(count(base.calls, "agent.prompt")).toBe(1);
   });
+});
+
+describe("dispatch: a prompt left unsent in the input", () => {
+  const stuckScreen = (id: string) =>
+    fs.readFileSync(path.join(FIXTURES, "hermes-input-stuck.txt"), "utf8").replaceAll("t-20261128-6db9", id);
+  const submittedScreen = (id: string) => `user: …${id}/prompt.md…\n${"working…\n".repeat(12)}❯ \n`;
+
+  /** The pointer sits in the input until `sendsOn` Enters have gone in (never, if undefined). */
+  function stuckUntil(t: Task, sendsOn?: number) {
+    const base = fakeHerdr(() => t.id, { lostPrompts: 99 });
+    const herdr = {
+      ...base.herdr,
+      request: async (method: string, params?: Record<string, unknown>) => {
+        if (method === "pane.read" && count(base.calls, "agent.prompt") > 0) {
+          base.calls.push(method);
+          const sent = sendsOn !== undefined && base.keys.length >= sendsOn;
+          return { read: { text: sent ? submittedScreen(t.id) : stuckScreen(t.id) } };
+        }
+        return base.herdr.request(method, params);
+      },
+    } as unknown as HerdrClient;
+    return { ...base, herdr };
+  }
+
+  // hermes (live, 2026-12-11): the first Enter arrived as a newline; only a
+  // later Enter sent the message
+  test("an Enter that lands as a newline is followed by another, each checked", async () => {
+    const t = newTask();
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const { herdr, calls, keys } = stuckUntil(t, 2);
+    ctx.herdr = herdr;
+    await dispatchTask(ctx, t);
+    expect(count(calls, "agent.prompt")).toBe(1);
+    expect(keys).toEqual([["Enter"], ["Enter"]]);
+    expect(getTask(t.id)!.status).toBe("running");
+  });
+
+  test(`still unsent after ${ENTER_ATTEMPTS} Enters: blocked with a question, never re-typed`, async () => {
+    const t = newTask();
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const { herdr, calls, keys } = stuckUntil(t);
+    ctx.herdr = herdr;
+    await dispatchTask(ctx, t);
+    expect(count(calls, "agent.prompt")).toBe(1);
+    expect(keys).toEqual(Array.from({ length: ENTER_ATTEMPTS }, () => ["Enter"]));
+    const after = getTask(t.id)!;
+    expect(after.status).toBe("blocked");
+    expect(after.run?.question).toBe(UNSENT_PROMPT_QUESTION);
+    expect(after.run?.paneId).toBe("w1:p1"); // the human's way in: jump to it
+    expect(after.attempts).toBe(0);
+    expect(calls).toContain("notification.show");
+    expect(calls).not.toContain("pane.close");
+  });
+
+  test("no prompt and no Enter while the terminal is still line-buffered", async () => {
+    const t = newTask();
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const base = fakeHerdr(() => t.id);
+    const events: string[] = [];
+    let probes = 0;
+    ttyProbe.raw = async () => {
+      const raw = ++probes > 3;
+      events.push(raw ? "raw" : "cooked");
+      return raw;
+    };
+    ctx.herdr = {
+      ...base.herdr,
+      request: async (method: string, params?: Record<string, unknown>) => {
+        if (method === "agent.prompt" || method === "pane.send_keys") events.push(method);
+        return base.herdr.request(method, params);
+      },
+    } as unknown as HerdrClient;
+    await dispatchTask(ctx, t);
+    expect(events.slice(0, 5)).toEqual(["cooked", "cooked", "cooked", "raw", "agent.prompt"]);
+    expect(getTask(t.id)!.status).toBe("running");
+  });
+
+  test("a probe that never sees raw mode delays the prompt, it does not stop it", async () => {
+    const t = newTask();
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const { herdr, calls } = fakeHerdr(() => t.id);
+    ttyProbe.raw = async () => false;
+    ctx.herdr = herdr;
+    await dispatchTask(ctx, t);
+    expect(count(calls, "agent.prompt")).toBe(1);
+    expect(getTask(t.id)!.status).toBe("running");
+  });
+});
+
+describe("dispatch: hermes's history file is the witness", () => {
+  /** A fake ~/.hermes, so the per-task home never borrows the real one. */
+  async function withUserHome(fn: () => Promise<void>) {
+    const realHome = process.env.HOME;
+    const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "collie-userhome-"));
+    fs.mkdirSync(path.join(userHome, ".hermes"), { recursive: true });
+    process.env.HOME = userHome;
+    try {
+      await fn();
+    } finally {
+      process.env.HOME = realHome;
+      fs.rmSync(userHome, { recursive: true, force: true });
+    }
+  }
+  const historyOf = (id: string) => path.join(runsDir(id), "hermes-home", ".hermes_history");
+  const entry = (id: string) => `\n# 2026-12-11\n+Read the file /h/runs/${id}/prompt.md and carry out the task\n`;
+
+  // the screen cannot tell a sent message from an unsent one here; the log can
+  test("Enters go in until the history records the prompt — an earlier attempt's entry does not count", async () => {
+    const t = newTask("hermes");
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const stuck = fs.readFileSync(path.join(FIXTURES, "hermes-input-stuck.txt"), "utf8").replaceAll("t-20261128-6db9", t.id);
+    const base = fakeHerdr(() => t.id, { lostPrompts: 99 });
+    ctx.herdr = {
+      ...base.herdr,
+      request: async (method: string, params?: Record<string, unknown>) => {
+        // a retried task reuses its home: the first attempt's submit is in there
+        if (method === "agent.start") fs.writeFileSync(historyOf(t.id), entry(t.id));
+        if (method === "pane.read" && count(base.calls, "agent.prompt") > 0) {
+          base.calls.push(method);
+          return { read: { text: stuck } };
+        }
+        const res = await base.herdr.request(method, params);
+        if (method === "pane.send_keys" && base.keys.length === 2) fs.appendFileSync(historyOf(t.id), entry(t.id));
+        return res;
+      },
+    } as unknown as HerdrClient;
+    await withUserHome(() => dispatchTask(ctx, t));
+    expect(count(base.calls, "agent.prompt")).toBe(1);
+    expect(base.keys).toEqual([["Enter"], ["Enter"]]);
+    expect(getTask(t.id)!.status).toBe("running");
+  }, 15_000);
+
+  // live: a canonical tty echoed the pointer into the scrollback, then hermes
+  // flushed it on going raw — on screen, not in the input, never submitted
+  test("echoed above the input but never logged: lost, typed once more", async () => {
+    const t = newTask("hermes");
+    const ctx = createCtx(DEFAULT_CONFIG, false);
+    const base = fakeHerdr(() => t.id, { lostPrompts: 99 });
+    ctx.herdr = {
+      ...base.herdr,
+      request: async (method: string, params?: Record<string, unknown>) => {
+        if (method === "pane.read" && count(base.calls, "agent.prompt") > 0) {
+          base.calls.push(method);
+          return { read: { text: `Read the file /h/runs/${t.id}/prompt.md and carry out\n${"│ banner │\n".repeat(20)}❯ \n─────\n ☤ model` } };
+        }
+        const res = await base.herdr.request(method, params);
+        if (method === "agent.prompt" && count(base.calls, "agent.prompt") === 2) fs.appendFileSync(historyOf(t.id), entry(t.id));
+        return res;
+      },
+    } as unknown as HerdrClient;
+    await withUserHome(() => dispatchTask(ctx, t));
+    expect(count(base.calls, "agent.prompt")).toBe(2);
+    expect(base.keys).toEqual([]);
+    expect(getTask(t.id)!.status).toBe("running");
+  }, 15_000);
 });
 
 describe("dispatch: dialogs that appear after interactive_ready", () => {

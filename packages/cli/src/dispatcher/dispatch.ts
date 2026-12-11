@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import {
   HerdrError, PROMPT_SETTLE_MS, adapterFor, announceStart, getTask, gitDirOf, headCommit, hubHome, installRoot,
   readHermesUserState, reportTaskMetadata, resolveDialog, taskLabel, resolveWorktreeBase, runPostCreate, runsDir,
@@ -280,6 +281,9 @@ export const dispatchTiming = {
   confirmMs: 4000,
   /** multiplies an adapter's own promptSettleMs (tests shrink it) */
   adapterSettleScale: 1,
+  /** how long a ready agent may keep its terminal line-buffered (hermes, fresh home: ~20s live) */
+  rawTtyMs: 90_000,
+  rawTtyPollMs: 1000,
 };
 
 async function readScreen(
@@ -359,23 +363,123 @@ export function needleInInput(screen: string, needle: string, bottomLines = INPU
 }
 
 /**
- * Did the agent take the prompt? Evidence is either herdr reading the agent
- * `working`, or the prompt's own text on screen — compared
- * whitespace-stripped, since pane text hard-wraps. `<id>/prompt.md` is what is
+ * Is the pane's terminal in raw mode, i.e. is the agent itself reading keys?
+ * true = raw, false = still canonical (line discipline cooking input), null =
+ * cannot tell. Mutable so tests can script it.
+ *
+ * Why it matters (live, hermes 2026-12-11): herdr reports interactive_ready
+ * the moment the process is up, but a hermes on a fresh HERMES_HOME spends
+ * ~20s preparing its runtime with the tty still canonical + ICRNL. A prompt
+ * sent then is echoed by the kernel (so it LOOKS like it is in the input box),
+ * and its Enter — CR — is turned into LF, which hermes reads as Ctrl+J =
+ * "insert newline". Depending on timing the line is then handed to hermes as
+ * text + newlines (sits unsent) or flushed when it switches to raw (lost).
+ * `ps` and `stty` are absolute: launchd's PATH is not a login shell's.
+ */
+export const ttyProbe = {
+  async raw(ctx: DispatcherCtx, paneId: string): Promise<boolean | null> {
+    let pid: unknown;
+    try {
+      const res = await ctx.herdr.request<Record<string, unknown>>("pane.process_info", { pane_id: paneId });
+      pid = (res.process_info as { shell_pid?: unknown } | undefined)?.shell_pid;
+    } catch {
+      return null;
+    }
+    if (typeof pid !== "number" || !Number.isInteger(pid)) return null;
+    const ps = spawnSync("/bin/ps", ["-o", "tty=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+    const tty = ps.stdout?.trim();
+    if (ps.status !== 0 || !tty || !/^tty\w+$/.test(tty)) return null; // "??" = no terminal
+    const st = spawnSync("/bin/stty", ["-f", `/dev/${tty}`, "-a"], { encoding: "utf8", timeout: 2000 });
+    if (st.status !== 0 || !st.stdout) return null;
+    const flags = st.stdout.split(/\s+/);
+    if (flags.includes("-icanon")) return true;
+    if (flags.includes("icanon")) return false;
+    return null;
+  },
+};
+
+/**
+ * Wait (bounded) until the agent has put its terminal in raw mode, so keys
+ * reach it as sent. Unknown or timed out = go ahead: today's behaviour, and an
+ * agent the probe cannot read must not be held up by it.
+ */
+async function awaitRawTty(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<void> {
+  const started = Date.now();
+  let waited = false;
+  for (;;) {
+    const raw = await ttyProbe.raw(ctx, paneId);
+    if (raw !== false) {
+      if (waited) log(ctx, `task ${taskId}: terminal of ${paneId} went raw after ${Math.round((Date.now() - started) / 1000)}s`);
+      return;
+    }
+    if (Date.now() - started >= dispatchTiming.rawTtyMs) {
+      log(ctx, `task ${taskId}: terminal of ${paneId} still line-buffered after ${Math.round(dispatchTiming.rawTtyMs / 1000)}s; sending anyway`);
+      return;
+    }
+    if (!waited) log(ctx, `task ${taskId}: ${paneId} reports ready but its terminal is still line-buffered; waiting for the agent to read keys`);
+    waited = true;
+    await sleep(dispatchTiming.rawTtyPollMs);
+  }
+}
+
+/** Where a submit log stood before the prompt went in: only growth past it counts. */
+export interface SubmitMark {
+  file: string;
+  offset: number;
+}
+
+export function markSubmitLog(file: string | undefined): SubmitMark | undefined {
+  if (!file) return undefined;
+  try {
+    return { file, offset: fs.statSync(file).size };
+  } catch {
+    return { file, offset: 0 }; // not written yet: the first submit creates it
+  }
+}
+
+/** true = submitted, false = not (yet), null = no witness / unreadable. */
+export function submittedPer(mark: SubmitMark | undefined, needle: string): boolean | null {
+  if (!mark) return null;
+  try {
+    const buf = fs.readFileSync(mark.file);
+    return buf.subarray(mark.offset).toString("utf8").replace(/\s+/g, "").includes(needle);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
+  }
+}
+
+/** Bare Enters a prompt left sitting in the input gets before the task is blocked on it. */
+export const ENTER_ATTEMPTS = 3;
+
+/**
+ * - taken: evidence the agent has it
+ * - lost:  not there to submit (never arrived, or wiped) — safe to type again
+ * - stuck: sitting unsent in the input after ENTER_ATTEMPTS bare Enters
+ */
+export type PromptOutcome = "taken" | "lost" | "stuck";
+
+/**
+ * Did the agent take the prompt? Evidence is herdr reading the agent
+ * `working`, the adapter's submit log growing with it (hermes), or — where
+ * there is no log — the prompt's own text on screen, compared
+ * whitespace-stripped since pane text hard-wraps. `<id>/prompt.md` is what is
  * looked for: the task id alone is in a worktree's path, which banners print.
  *
  * A screen match must PERSIST: hermes showed the pointer text and then wiped
- * it during its late init, leaving only the input placeholder (live) — an
- * instant match passed a prompt that was never run. So the text is looked for
- * again `confirmMs` later in the pane's RECENT history (deep enough that a
- * transcript cannot scroll the user message away that fast); gone = not
- * taken. Text left sitting unsubmitted in the input persists and counts, on
- * purpose: resending onto it would type the task a second time — instead it
- * gets one bare Enter (see needleInInput).
+ * it (live) — an instant match passed a prompt that was never run. So the text
+ * is looked for again `confirmMs` later in the pane's RECENT history; gone =
+ * lost. Text still sitting in the input is never re-typed (a second
+ * agent.prompt is a second task): it gets bare Enters, each checked, at most
+ * ENTER_ATTEMPTS, and is `stuck` after that.
  * (`working` is no evidence at all for hermes — herdr 0.9.5 reads it idle
  * while it works — but it costs nothing where it is true.)
  */
-export async function promptTaken(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<boolean> {
+export async function promptTaken(
+  ctx: DispatcherCtx,
+  taskId: string,
+  paneId: string,
+  mark?: SubmitMark,
+): Promise<PromptOutcome> {
   const needle = `${taskId}/prompt.md`;
   const onScreen = (text: string) => text.replace(/\s+/g, "").includes(needle);
   // working only: `done` is idle in a tab nobody has focused (a pane made with
@@ -389,33 +493,61 @@ export async function promptTaken(ctx: DispatcherCtx, taskId: string, paneId: st
       return false; // unreadable this round
     }
   };
+  const taken = async () => (await isWorking()) || submittedPer(mark, needle) === true;
   const until = Date.now() + dispatchTiming.verifyMs;
   for (;;) {
-    if (await isWorking()) return true;
+    if (await taken()) return "taken";
     if (onScreen(await readScreen(ctx, paneId))) {
       await sleep(dispatchTiming.confirmMs);
-      if (await isWorking()) return true;
-      if (!onScreen(await readScreen(ctx, paneId, "recent", 400))) return false; // wiped: resend
-      // Still there — but hermes has also left it sitting UNSUBMITTED in its
-      // input (paste landed, Enter swallowed; live). The remedy is a bare
-      // Enter, never a re-type: Enter on an already-submitted, empty input is
-      // harmless, a second agent.prompt is a second task.
-      if (needleInInput(await readScreen(ctx, paneId), needle)) {
-        log(ctx, `task ${taskId}: prompt still in the input of ${paneId}; pressing Enter`);
-        await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: ["Enter"] });
-        await sleep(dispatchTiming.confirmMs);
-        // Inconclusive, not a failure: a message just submitted also sits at
-        // the bottom until the agent's first output lands below it (live:
-        // hermes logged this and went on to complete the task).
-        if (!(await isWorking()) && needleInInput(await readScreen(ctx, paneId), needle)) {
-          log(ctx, `task ${taskId}: no output below the prompt yet after Enter; the idle watchdog covers a stuck input`);
-        }
+      if (await taken()) return "taken";
+      if (!onScreen(await readScreen(ctx, paneId, "recent", 400))) return "lost"; // wiped
+      if (!needleInInput(await readScreen(ctx, paneId), needle)) {
+        // Above the input: a submitted message — unless the log says it never
+        // was, i.e. a canonical tty's echo that the agent then flushed (live).
+        return submittedPer(mark, needle) === false ? "lost" : "taken";
       }
-      return true;
+      return await enterUntilSubmitted(ctx, taskId, paneId, needle, isWorking, mark);
     }
-    if (Date.now() >= until) return false;
+    if (Date.now() >= until) return "lost";
     await sleep(dispatchTiming.verifyPollMs);
   }
+}
+
+/**
+ * The prompt is sitting in the input box. A bare Enter is the remedy, never a
+ * re-type — but checked: hermes turned the first one into a newline (see
+ * ttyProbe) and sat there until a human pressed Enter (live, 2 of 3 tasks).
+ * The Enters are confirmMs apart, far past hermes's 450ms double-Enter (which
+ * interrupts a busy turn).
+ */
+async function enterUntilSubmitted(
+  ctx: DispatcherCtx,
+  taskId: string,
+  paneId: string,
+  needle: string,
+  isWorking: () => Promise<boolean>,
+  mark: SubmitMark | undefined,
+): Promise<PromptOutcome> {
+  for (let n = 1; n <= ENTER_ATTEMPTS; n++) {
+    await awaitRawTty(ctx, taskId, paneId);
+    log(ctx, `task ${taskId}: prompt still in the input of ${paneId}; pressing Enter (${n}/${ENTER_ATTEMPTS})`);
+    await ctx.herdr.request("pane.send_keys", { pane_id: paneId, keys: ["Enter"] });
+    await sleep(dispatchTiming.confirmMs);
+    if (await isWorking()) return "taken";
+    const logged = submittedPer(mark, needle);
+    if (logged === true) {
+      log(ctx, `task ${taskId}: prompt submitted after Enter ${n}`);
+      return "taken";
+    }
+    if (!needleInInput(await readScreen(ctx, paneId), needle)) {
+      // left the input: submitted, unless the log says otherwise — then the
+      // input was cleared without sending, and typing it again is safe
+      if (logged === false) return "lost";
+      log(ctx, `task ${taskId}: prompt left the input after Enter ${n}`);
+      return "taken";
+    }
+  }
+  return "stuck";
 }
 
 /**
@@ -583,6 +715,9 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
     requeueOrFail(ctx, task.id, "spawn_timeout");
     return;
   }
+  // herdr's ready is the process being up, not the agent reading keys: wait
+  // for raw mode first, or the Enter arrives as a newline (see ttyProbe).
+  await awaitRawTty(ctx, task.id, paneId);
   // Give the agent's input box a beat to accept text after detection — per
   // adapter, since hermes reports ready well before its input takes text.
   await sleep(
@@ -597,22 +732,28 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
   // agent.prompt answering `agent_prompted` is not proof: hermes swallowed a
   // first prompt that herdr reported submitted, leaving an idle session with
   // the placeholder still in its input (live). So the prompt must show up —
-  // once more if not, and never a third time: a resend onto a prompt that WAS
+  // once more if lost, and never a third time: a resend onto a prompt that WAS
   // taken would hand the agent the task twice.
+  const submitLog = adapter.submitLog?.(runsDir(task.id));
+  let mark = markSubmitLog(submitLog);
   if (!(await submitPrompt(ctx, task.id, paneId))) {
     await closeHalfSpawnedPane(ctx, task.id, paneId);
     requeueOrFail(ctx, task.id, "inject_failed");
     return;
   }
-  if (!(await promptTaken(ctx, task.id, paneId))) {
+  let outcome = await promptTaken(ctx, task.id, paneId, mark);
+  if (outcome === "lost") {
     log(ctx, `task ${task.id}: no sign the prompt was taken in ${paneId}; sending it once more`);
     await answerLateDialogs(ctx, task.id, paneId, adapter.dialogs);
+    await awaitRawTty(ctx, task.id, paneId);
+    mark = markSubmitLog(submitLog);
     if (!(await submitPrompt(ctx, task.id, paneId))) {
       await closeHalfSpawnedPane(ctx, task.id, paneId);
       requeueOrFail(ctx, task.id, "inject_failed");
       return;
     }
-    if (!(await promptTaken(ctx, task.id, paneId))) {
+    outcome = await promptTaken(ctx, task.id, paneId, mark);
+    if (outcome === "lost") {
       // Not a failure we can act on without risking a double task: the idle
       // watchdog routes a session that never started to review.
       log(ctx, `task ${task.id}: still no sign of the prompt after resending; leaving it to the watchdog`);
@@ -647,6 +788,40 @@ export async function dispatchTask(ctx: DispatcherCtx, task: Task): Promise<void
     }
   } catch (err) {
     log(ctx, `linear: announce failed for ${task.id} (${(err as Error).message})`);
+  }
+
+  if (outcome === "stuck") await blockOnUnsentPrompt(ctx, task.id, paneId);
+}
+
+export const UNSENT_PROMPT_QUESTION =
+  `The task prompt is still sitting unsent in the agent's input after ${ENTER_ATTEMPTS} Enters — open the pane and press Enter.`;
+
+/**
+ * The prompt would not go in. Blocked, with a question saying so, rather than
+ * left "running" for the idle watchdog to find hours later. It is recorded as
+ * running first so the pane is on the task: the human's way in is the jump,
+ * and the session's first stop hook (or herdr reading it working) is what
+ * moves it on — herdr reading idle does not, since the question is set
+ * (signals.ts).
+ */
+async function blockOnUnsentPrompt(ctx: DispatcherCtx, taskId: string, paneId: string): Promise<void> {
+  try {
+    transition(taskId, "blocked", { question: UNSENT_PROMPT_QUESTION }, { source: "dispatcher" });
+  } catch (err) {
+    // a hook moved it first (the prompt went in after all)
+    log(ctx, `task ${taskId}: not blocked on the unsent prompt (${(err as Error).message})`);
+    return;
+  }
+  log(ctx, `task ${taskId}: prompt still unsent in ${paneId} after ${ENTER_ATTEMPTS} Enters -> blocked`);
+  await reportStatus(ctx, taskId, paneId, "❓ prompt unsent");
+  try {
+    await ctx.herdr.request("notification.show", {
+      title: "collie",
+      body: `${taskId}: the prompt is stuck in the agent's input — press Enter in its pane`,
+      sound: "request",
+    });
+  } catch {
+    // best-effort
   }
 }
 

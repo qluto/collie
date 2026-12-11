@@ -146,6 +146,23 @@ describe("herdr-derived signals", () => {
     expect(t.run?.lastHeartbeatAt).toBe(new Date(now).toISOString());
   });
 
+  // the dispatcher blocks a hermes task whose prompt would not submit; herdr
+  // reads hermes idle the whole time, so idle must not undo that block
+  test("a block with a question (unsent prompt) survives idle; working ends it", async () => {
+    const id = runningTask("hermes", "p1");
+    transition(id, "blocked", { question: "prompt unsent" }, { source: "dispatcher" });
+    const { ctx } = ctxWith("", [agentOn("p1", "idle")]);
+    await observeAgents(ctx);
+    expect(getTask(id)!.status).toBe("blocked");
+    ctx.agents = [agentOn("p1", "done")];
+    await observeAgents(ctx);
+    expect(getTask(id)!.status).toBe("blocked");
+    ctx.agents = [agentOn("p1", "working")];
+    await observeAgents(ctx);
+    expect(getTask(id)!.status).toBe("running");
+    expect(getTask(id)!.run?.question).toBeUndefined();
+  });
+
   test("claude is unchanged: its Notification hook owns blocked", async () => {
     const id = runningTask("claude", "p1");
     const { ctx } = ctxWith("", [agentOn("p1", "blocked")]);

@@ -286,13 +286,29 @@ hermes 0.23.3.
   landed, Enter swallowed). So when herdr is not reading `working` and the
   needle's last occurrence lies in the bottom 8 non-empty lines
   (`needleInInput` — a submitted message has the agent's output below it), one
-  bare `pane.send_keys Enter` goes in; Enter on an empty input is harmless.
-  Still stuck after that → the watchdog. `done`/`blocked` are not evidence (an
+  bare `pane.send_keys Enter` goes in (checked, up to 3 — see below); Enter on
+  an empty input is harmless. `done`/`blocked` are not evidence (an
   unfocused tab reads done; a startup dialog reads blocked). And for hermes
   `working` is no evidence at all: herdr 0.9.5 reads its agent_status `idle`
   the whole time it works, so its blocked/heartbeat signals from herdr are
   inert too — its hooks carry it. Nor is its status line a ready marker: the
   `☤ <model> · ctx --` placeholders only change after the first turn.
+- **herdr's `interactive_ready` is not "the agent reads keys"** (live,
+  hermes 2026-12-11): a hermes on a fresh HERMES_HOME reports ready at once,
+  then spends ~15-20s preparing its runtime with the tty still canonical +
+  ICRNL. A prompt sent then is echoed by the KERNEL (it looks like it is in
+  the input box) and its CR becomes LF, which hermes reads as Ctrl+J = insert
+  newline — the text sat unsent, or was flushed when hermes went raw. So
+  dispatch waits (`awaitRawTty`, bounded by `rawTtyMs`, unknown = go) until
+  `/bin/stty -f <pane tty>` reads `-icanon` before the prompt and before every
+  bare Enter; the tty comes from `pane.process_info`'s `shell_pid`. A prompt
+  still in the input gets at most `ENTER_ATTEMPTS` (3) checked Enters, then
+  the task is BLOCKED with `UNSENT_PROMPT_QUESTION` — never re-typed. Where
+  the adapter names a `submitLog` (hermes: `hermes-home/.hermes_history`,
+  appended on submit), growth past its pre-prompt size is the proof of
+  submission; the screen only suggests it. A blocked task carrying a
+  question is not herdr's, so `followBlocked` ends it only on `working`
+  (herdr reads hermes idle throughout); the stop hook ends it too.
 - Half-spawn adoption needs a session-start hook that records `run.paneId`
   before the prompt: claude and pi have one; codex's SessionStart fires only on
   the first turn, agy has none, and hermes's on_session_start timing is

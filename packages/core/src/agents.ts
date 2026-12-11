@@ -106,6 +106,13 @@ export interface AgentAdapter {
    * 1.5s after ready). Default PROMPT_SETTLE_MS.
    */
   promptSettleMs?: number;
+  /**
+   * A file the agent appends every SUBMITTED message to (runDir = runs/<id>).
+   * Growth containing the prompt is proof it was submitted, where the screen
+   * can only suggest it: text echoed into a still-canonical tty looks exactly
+   * like text in the input box (live, hermes). Unset = screen evidence only.
+   */
+  submitLog?(runDir: string): string;
   /** shell command that reopens a finished session from any cwd; runDir = runs/<id> */
   resumeCommand(sessionId: string, runDir: string): string;
   detectLimit(paneText: string, now?: Date): AgentLimitHit | null;
@@ -496,6 +503,8 @@ const hermes: AgentAdapter = {
   // and a prompt sent then was shown and wiped (live); promptTaken's
   // persistence check is the backstop
   promptSettleMs: 8000,
+  // the CLI's prompt_toolkit FileHistory, appended on submit
+  submitLog: (runDir) => path.join(hermesHomePath(runDir), ".hermes_history"),
   dialogs: [
     {
       // telemetry.shared_metrics in the generated config prevents it; backstop.

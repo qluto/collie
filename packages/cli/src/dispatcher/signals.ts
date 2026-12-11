@@ -19,7 +19,8 @@ const HEARTBEAT_EVERY_MS = 60_000;
  *   blocked, and back to `running` when it reads anything settled again —
  *   idle and done included, not only working: there is no stop hook to unblock
  *   it, and a dialog dismissed between two ticks may go straight to idle.
- *   `unknown` is "present but unclassified" and moves nothing.
+ *   `unknown` is "present but unclassified" and moves nothing. A block with a
+ *   question is the dispatcher's (unsent prompt): only `working` ends it.
  */
 export async function observeAgents(ctx: DispatcherCtx, now = Date.now()): Promise<void> {
   for (const task of listTasks({ status: ["running", "blocked"] })) {
@@ -75,7 +76,11 @@ async function followBlocked(
     }
     return;
   }
-  if (task.status === "blocked" && (status === "working" || status === "idle" || status === "done")) {
+  // A block that carries a question was not herdr's (herdr's own clears it):
+  // the dispatcher's unsent-prompt block on hermes, which herdr reads idle
+  // throughout. Only real activity ends that one; its stop hook does too.
+  const settled = status === "working" || (!task.run?.question && (status === "idle" || status === "done"));
+  if (task.status === "blocked" && settled) {
     // Fresh heartbeat: the idle grace starts now, not when the task last
     // worked before it blocked — otherwise a long block lands straight in review.
     transition(
