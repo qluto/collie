@@ -466,8 +466,10 @@ hermes 0.23.3.
   in `update.json` (shared with TUI/doctor), clock advances on failure, never
   throws; `GIT_TERMINAL_PROMPT=0` + `ssh -o BatchMode=yes` because a 3am
   passphrase prompt would hang the tick; git is `/usr/bin/git` (`gitBin()`),
-  not a bare name. Between network checks a moved HEAD refreshes only the local
-  half (`current`, `dev`), and readers ignore a check whose `commit` is not the
+  not a bare name. Between network checks the local half (`commit`, `current`,
+  `dev`) is re-derived EVERY call, not keyed on HEAD: a tag fetched after the
+  commit it names changes `current` with HEAD unmoved, and a HEAD-only key
+  kept announcing an update already installed (live 2026-12-12). Readers ignore a check whose `commit` is not the
   HEAD on disk. Notices are suppressed on a dev checkout (non-default branch or
   tracked changes). Decisions live in pure functions in core/update.ts.
 - **Never auto-update code unattended.** Only `collie update`, run by a human,

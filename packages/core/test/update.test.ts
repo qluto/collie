@@ -216,6 +216,28 @@ describe("refreshUpdateCheck against a sandbox origin", () => {
     expect(updateAvailable(c)).toBeNull();
   });
 
+  test("a tag fetched AFTER HEAD moved still refreshes current (HEAD alone is not the key)", async () => {
+    const now = Date.now();
+    release("v0.2.0");
+    // pull the commit but not yet its tag: the cache records HEAD with current v0.1.0
+    git(clone, "pull", "-q", "--ff-only", "--no-tags", "origin", "main");
+    await refreshUpdateCheck(DEFAULT_CONFIG, { now });
+    expect(readUpdateCheck()?.current).toBe("v0.1.0");
+    git(clone, "fetch", "-q", "--tags");
+    const c = await refreshUpdateCheck(DEFAULT_CONFIG, { now: now + 60_000 });
+    expect(c?.current).toBe("v0.2.0");
+    expect(updateAvailable(c)).toBeNull();
+    expect(readUpdateCheck()?.current).toBe("v0.2.0");
+  });
+
+  test("a branch switch on the same commit refreshes dev between network checks", async () => {
+    const now = Date.now();
+    await refreshUpdateCheck(DEFAULT_CONFIG, { now });
+    git(clone, "checkout", "-qb", "feature");
+    const c = await refreshUpdateCheck(DEFAULT_CONFIG, { now: now + 60_000 });
+    expect(c?.dev).toContain("feature");
+  });
+
   test("an unreachable origin is a recorded error, and the clock still advances", async () => {
     const now = Date.now();
     await refreshUpdateCheck(DEFAULT_CONFIG, { now });

@@ -170,7 +170,8 @@ function firstLine(s: string): string {
  *
  * Never throws. A failure is recorded and the clock still advances, so an
  * unreachable origin costs one attempt a day, not one per 30s tick. Between
- * network checks a moved HEAD (someone pulled) refreshes the local half only.
+ * network checks the local half (HEAD, nearest tag, dev-ness) is re-derived
+ * every call and rewritten when any of it changed.
  */
 export async function refreshUpdateCheck(
   config: Config,
@@ -181,9 +182,14 @@ export async function refreshUpdateCheck(
   const cached = readUpdateCheck();
   const fresh = cached !== null && now - Date.parse(cached.checkedAt) < UPDATE_TTL_MS;
   if (fresh && !opts.force) {
-    const commit = installCommit();
-    if (commit === cached.commit) return cached;
-    const updated = { ...cached, ...localVersionState() };
+    // HEAD is not the whole key: a tag fetched after the commit it names
+    // changes `current`, a branch switch on the same commit changes `dev`.
+    // All local git, so re-derive every time and write only on a difference.
+    const local = localVersionState();
+    if (local.commit === cached.commit && local.current === cached.current && local.dev === cached.dev) {
+      return cached;
+    }
+    const updated: UpdateCheck = { ...cached, ...local };
     if (updated.dev === undefined) delete updated.dev;
     try { writeUpdateCheck(updated); } catch { /* the answer is still good in memory */ }
     return updated;
