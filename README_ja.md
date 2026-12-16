@@ -356,7 +356,7 @@ vim や htop と同じ全画面（オルタネートスクリーン）で動き�
 ```
 ✅ Review  2                                    ← カードごとに diff 要約
 ❓ Asking  1                                    ← エージェントの質問をインライン表示
-❌ Failed  1
+❌ Failed  1 · x archive
 🏃 Running  1 · J jump · x cancel               ← ハートビート付き
 ⏳ Queued  3 · e edit · [ ] reorder · x delete  ← 優先度・サイズ・repo
 🗑 Dropped  1 · x discard · u reopen
@@ -380,7 +380,7 @@ vim や htop と同じ全画面（オルタネートスクリーン）で動き�
 | `o` | そのタスクのエージェントのセッションを再開（`claude --resume` / `codex resume` / `agy --conversation`） |
 | `e` | プロンプト（または config）を `$EDITOR` で編集（queued のみ） |
 | `[` `]` | queued のタスクをキューの前へ／後ろへ |
-| `x` | queued は削除、実行中はキャンセル、dropped はブランチ破棄（確認あり） |
+| `x` | queued は削除、実行中はキャンセル、failed はアーカイブ（ブランチと worktree は残る）、dropped はブランチ破棄（確認あり） |
 | `u` | dropped のタスクを再開 |
 | `A` | done アーカイブの開閉 |
 | `Enter` / `Esc` | 詳細 / 戻る |

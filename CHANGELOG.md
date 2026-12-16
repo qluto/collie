@@ -15,6 +15,11 @@ heading shape.
   finished before this release are not covered: if one appears under Dropped
   although its work is on main, `x` discards the leftover branch and loses
   nothing.
+- `x` on a failed task did nothing while the TUI said "cancelled", so a failed
+  task could only be retried, never cleared. It now moves the task to the
+  archive, as does `collie task cancel`. The branch and worktree are kept: a
+  branch with unmerged commits shows up under 🗑 Dropped, and `collie gc` still
+  covers the rest.
 
 ## [0.6.2] - 2026-12-07
 
