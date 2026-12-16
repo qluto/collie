@@ -306,6 +306,15 @@ describe("transitions", () => {
     expect(cancelled.run?.failureReason).toBe("cancelled");
   });
 
+  test("cancelling a failed task archives it, keeping the record of what it left behind", () => {
+    const t = createTask({ title: "f", repo: REPO, prompt: "p" });
+    transition(t.id, "running", { worktreePath: "/wt" });
+    transition(t.id, "failed", { failureReason: "boom" });
+    expect(cancelTask(t.id).status).toBe("done");
+    expect(listTasks().map((x) => x.id)).not.toContain(t.id);
+    expect(getTask(t.id)?.run).toMatchObject({ worktreePath: "/wt", failureReason: "boom" });
+  });
+
   test("deleteTask removes the file and journals it", () => {
     const t = createTask({ title: "oops", repo: REPO, prompt: "p" });
     deleteTask(t.id, { source: "test" });

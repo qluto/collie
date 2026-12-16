@@ -393,7 +393,7 @@ decision, then the two that want nothing, then what is settled:
 ```
 ✅ Review  2                                    ← diff summary per card
 ❓ Asking  1                                    ← the agent's question, inline
-❌ Failed  1
+❌ Failed  1 · x archive
 🏃 Running  1 · J jump · x cancel               ← with a heartbeat
 ⏳ Queued  3 · s start now · e edit · [ ] reorder · x delete  ← priority · size · repo
 🗑 Dropped  1 · x discard · u reopen
@@ -417,7 +417,7 @@ set. The second header line is always the budget forecast
 | `o` | reopen the task's agent session (`claude --resume`, `codex resume`, `agy --conversation`) |
 | `e` | edit the prompt (or the config) in `$EDITOR` (queued only) |
 | `[` `]` | move a queued task earlier / later in the queue |
-| `x` | delete a queued task, cancel a live one, discard a dropped branch (confirmed) |
+| `x` | delete a queued task, cancel a live one, archive a failed one (branch and worktree kept), discard a dropped branch (confirmed) |
 | `u` | reopen a dropped task |
 | `A` | fold / unfold the done archive |
 | `Enter` / `Esc` | detail / back |

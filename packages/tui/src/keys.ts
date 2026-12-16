@@ -14,7 +14,7 @@ export const KEYMAP: Array<{ keys: string; action: string; context: string }> = 
   { keys: "s", action: "start now, past schedule/quota gates (queued)", context: "tasks" },
   { keys: "e", action: "edit prompt in $EDITOR (queued)", context: "tasks" },
   { keys: "[ ]", action: "queue order: earlier / later (queued)", context: "tasks" },
-  { keys: "x", action: "delete queued / cancel live / discard a dropped branch (confirm)", context: "tasks" },
+  { keys: "x", action: "delete queued / cancel live / archive failed / discard a dropped branch (confirm)", context: "tasks" },
   { keys: "u", action: "reopen a dropped task (-> review)", context: "tasks" },
   { keys: "A", action: "fold/unfold the done archive", context: "tasks" },
   { keys: "n", action: "new task", context: "tasks" },

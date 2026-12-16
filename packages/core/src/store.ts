@@ -24,7 +24,7 @@ const LEGAL_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   // done→review is the undo for a task closed too fast (the task list's `u`): it
   // walks back out of the archive into the working set.
   done: ["review"],
-  failed: ["queued"],
+  failed: ["queued", "done"], // failed→done: dismissed by a human (cancelTask)
 };
 
 // --- (de)serialization ------------------------------------------------------
@@ -395,11 +395,18 @@ export function deleteTask(id: string, opts?: { source?: string }): Task {
   });
 }
 
-/** Cancel: a queued task vanishes; anything already in flight is forced to failed. */
+/**
+ * Throw a task away, one step from wherever it is: a queued task vanishes,
+ * anything already in flight is forced to failed, and a failed one is dismissed
+ * into the archive. Archived, not deleted: it may have left a branch and a
+ * checkout behind, and both gc and the dropped list find those through the task
+ * file — without it they would be orphaned where collie never shows them.
+ */
 export function cancelTask(id: string, opts?: { source?: string }): Task {
   const task = getTask(id);
   if (!task) throw new StoreError(`no such task: ${id}`);
   if (task.status === "queued") return deleteTask(id, opts);
-  if (task.status === "done" || task.status === "failed") return task;
+  if (task.status === "done") return task;
+  if (task.status === "failed") return transition(id, "done", undefined, opts);
   return transition(id, "failed", { failureReason: "cancelled" }, { ...opts, force: true });
 }

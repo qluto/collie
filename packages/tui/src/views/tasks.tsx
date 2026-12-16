@@ -23,7 +23,7 @@ import { JpTextInput } from "../jpTextInput.tsx";
 const GROUPS: Array<{ label: string; status: TaskStatus; color?: string; keys?: string }> = [
   { label: "✅ Review", status: "review", color: "green" },
   { label: "❓ Asking", status: "blocked", color: "yellow" },
-  { label: "❌ Failed", status: "failed", color: "red" },
+  { label: "❌ Failed", status: "failed", color: "red", keys: "x archive" },
   { label: "🏃 Running", status: "running", keys: "J jump · x cancel" },
   { label: "⏳ Queued", status: "queued", keys: "s start now · e edit · [ ] reorder · x delete" },
 ];

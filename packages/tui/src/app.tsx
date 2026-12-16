@@ -384,10 +384,16 @@ function App(): React.JSX.Element {
     }
     if (overlay.kind === "confirm-cancel") {
       if (input === "y") {
-        const queued = snap.tasks.find((t) => t.id === overlay.taskId)?.status === "queued";
-        act(() => cancelTask(overlay.taskId, { source: "tui" }));
         setOverlay({ kind: "none" });
-        flashMsg(queued ? `deleted ${overlay.taskId}` : "cancelled (pane left alive for inspection)");
+        // Flash inside act: after it, a success line would paint over the error.
+        act(() => {
+          const t = cancelTask(overlay.taskId, { source: "tui" });
+          flashMsg(
+            t.status === "queued" ? `deleted ${t.id}`
+              : t.status === "done" ? `archived ${t.id} (branch and worktree kept)`
+              : "cancelled (pane left alive for inspection)",
+          );
+        });
       } else if (key.escape || input === "n") setOverlay({ kind: "none" });
       return;
     }
@@ -600,15 +606,20 @@ function App(): React.JSX.Element {
       {overlay.kind === "confirm-cancel" && (
         <Box borderStyle="round" borderColor="red" paddingX={1}>
           <Text>
-            {snap.tasks.find((t) => t.id === overlay.taskId)?.status === "queued"
-              ? `delete queued task ${overlay.taskId}? `
-              : `cancel ${overlay.taskId}? running panes are left alive. `}
+            {cancelPrompt(overlay.taskId, snap.tasks.find((t) => t.id === overlay.taskId)?.status)}
             <Text bold>y</Text>/n
           </Text>
         </Box>
       )}
     </Box>
   );
+}
+
+/** What `x` costs, which depends on where the task is (see cancelTask). */
+function cancelPrompt(id: string, status: Task["status"] | undefined): string {
+  if (status === "queued") return `delete queued task ${id}? `;
+  if (status === "failed") return `archive failed task ${id}? its branch and worktree are kept. `;
+  return `cancel ${id}? running panes are left alive. `;
 }
 
 export function runTui(): void {
